@@ -90,7 +90,7 @@ router.get("/reports/programme", requireAuth, async (req: any, res): Promise<voi
 
     const { latest, summary } = selections.get(company.id)!;
     const context = contexts.get(company.id);
-    const result = latest && await cycleScores(latest.id, allDomains, context);
+    const result = latest && await cycleScores(latest, allDomains, context);
     const domainScores = result?.domainScores ?? aggregateDomains(allDomains, {}, []);
     if (context?.signature === selectedQuestionSetSignature) {
       for (const d of domainScores) {

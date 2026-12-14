@@ -4,6 +4,7 @@ import {
   type AssessmentCycle, type AuditLog,
 } from "@workspace/db";
 import { questionScoreContext } from "./assessmentQuestions";
+import { scoreScope } from "./workScope";
 
 type Cycle = Pick<AssessmentCycle, "id" | "companyId" | "status" | "createdAt" | "completedAt">;
 type Audit = Pick<AuditLog, "companyId" | "eventType" | "targetType" | "targetId" | "metadata" | "createdAt">;
@@ -73,10 +74,13 @@ export function aggregateDomains(
 }
 
 export async function cycleScores(
-  assessmentId: number, domains: Domain[], context?: Awaited<ReturnType<typeof questionScoreContext>>,
+  cycle: AssessmentCycle, domains: Domain[], context?: Awaited<ReturnType<typeof questionScoreContext>>,
 ) {
-  const snapshot = context ?? await questionScoreContext(assessmentId);
-  const answers = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, assessmentId));
+  const snapshot = context ?? await questionScoreContext(cycle.id);
+  // Aggregate all eligible assignees, including global scorers, without loading their identities.
+  const answers = await db.select({
+    assessmentQuestionId: scoresTable.assessmentQuestionId, score: scoresTable.score,
+  }).from(scoresTable).where(scoreScope(cycle));
   const domainScores = aggregateDomains(domains, snapshot.domainByQuestionId, answers);
   const overallScore = mean(domainScores.flatMap(d => d.score == null ? [] : [d.score]));
   return { domainScores, overallScore, questionSetSignature: snapshot.signature };
@@ -86,7 +90,7 @@ export async function completedProgress(selection: Awaited<ReturnType<typeof com
   const domains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
   const cycles = await Promise.all(selection.dated.map(async cycle => ({
     assessmentId: cycle.id, assessmentName: cycle.name, completedAt: cycle.completedAt.toISOString(),
-    ...await cycleScores(cycle.id, domains),
+    ...await cycleScores(cycle, domains),
   })));
   return { cycles, completionDateNeedsReview: selection.completionDateNeedsReview };
 }

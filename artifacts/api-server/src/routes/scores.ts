@@ -11,8 +11,9 @@ import {
   GetRadarDataQueryParams,
   GetProgressOverTimeQueryParams,
 } from "@workspace/api-zod";
+import { cycleScope, participantIds, scoreScope } from "../lib/workScope";
 import { requireAuth } from "./auth";
-import { aggregateDomains, completedAssessments, completedProgress, cycleScores } from "../lib/completedAssessment";
+import { aggregateDomains, completedAssessments, completedProgress } from "../lib/completedAssessment";
 import { authorizeQuestions, checkQuestionsVersion, QuestionError, questionScoreContext, questionRoute, resolveQuestion } from "../lib/assessmentQuestions";
 
 const router: IRouter = Router();
@@ -42,20 +43,14 @@ router.get("/scores", requireAuth, async (req: any, res): Promise<void> => {
   const assessmentId = queryParams.data.assessmentId;
   const userId = queryParams.data.userId;
 
-  // Verify access
-  const [cycle] = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, assessmentId));
+  const [cycle] = await db.select().from(assessmentCyclesTable).where(and(
+    eq(assessmentCyclesTable.id, assessmentId), cycleScope(currentUser),
+  ));
   if (!cycle) { res.status(404).json({ error: "Assessment not found" }); return; }
-  if (currentUser.role !== "super_admin" && currentUser.companyId !== cycle.companyId) {
-    res.status(403).json({ error: "Forbidden" });
-    return;
-  }
 
-  let scores;
-  if (userId) {
-    scores = await db.select().from(scoresTable).where(and(eq(scoresTable.assessmentId, assessmentId), eq(scoresTable.userId, userId)));
-  } else {
-    scores = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, assessmentId));
-  }
+  const scores = await db.select().from(scoresTable).where(and(
+    scoreScope(cycle, currentUser), userId != null ? eq(scoresTable.userId, userId) : undefined,
+  ));
 
   res.json(ListScoresResponse.parse(scores.map(formatScore)));
 });
@@ -85,6 +80,7 @@ router.post("/scores", requireAuth, questionRoute(async (req: any, res): Promise
     if (currentUser.role !== "super_admin") {
       throw new QuestionError(403, "Forbidden");
     }
+    if (!resolved.length) return [];
     [assignee] = await tx.insert(assessmentAssigneesTable).values({
       assessmentId,
       userId: currentUser.id,
@@ -139,44 +135,36 @@ router.get("/scores/radar", requireAuth, async (req: any, res): Promise<void> =>
 
   const COLORS = ["#7c9cf5", "#f5a97c", "#9cf5a4", "#f5e97c", "#c47cf5", "#7cf5e5"];
 
-  const series: any[] = [];
+  const ids = (value?: string | null) => value?.split(",").map(Number).filter(Number.isSafeInteger) ?? [];
+  const compareIds = ids(queryParams.data.compareAssessmentIds);
+  const cycleIds = [...new Set([assessmentId, ...compareIds])];
+  const cycles = await db.select().from(assessmentCyclesTable).where(and(
+    cycleScope(currentUser), inArray(assessmentCyclesTable.id, cycleIds),
+  ));
+  const primary = cycles.find(c => c.id === assessmentId);
+  if (!primary) { res.status(404).json({ error: "Assessment not found" }); return; }
 
-  // Multi-user overlay for current assessment
-  const requestedUserIds = queryParams.data.userIds ? queryParams.data.userIds.split(",").map(Number).filter(Boolean) : null;
-  const compareAssessmentIds = queryParams.data.compareAssessmentIds ? queryParams.data.compareAssessmentIds.split(",").map(Number).filter(Boolean) : null;
-
-  // Helper: check a cycle is accessible to this user (super_admin bypasses)
-  const canAccessCycle = (cycle: { companyId: number }) =>
-    currentUser.role === "super_admin" || currentUser.companyId === cycle.companyId;
-
-  const [primary] = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, assessmentId));
-  if (!primary || !canAccessCycle(primary)) {
-    res.status(403).json({ error: "Forbidden" });
-    return;
-  }
-  const label = (name: string, status: string) => status === "completed" ? name : name + " (provisional)";
-  if (requestedUserIds?.length && !compareAssessmentIds?.length) {
-    const usersToShow = await db.select().from(usersTable).where(inArray(usersTable.id, requestedUserIds));
-    const context = await questionScoreContext(assessmentId);
-    for (const [idx, u] of usersToShow.entries()) {
-      const scores = await db.select().from(scoresTable).where(and(eq(scoresTable.assessmentId, assessmentId), eq(scoresTable.userId, u.id)));
+  const series = [];
+  for (const id of cycleIds) {
+    const cycle = cycles.find(c => c.id === id);
+    if (!cycle) continue;
+    const context = await questionScoreContext(id);
+    const overlay = !compareIds.length && queryParams.data.userIds;
+    const users = overlay ? await db.select().from(usersTable).where(and(
+      inArray(usersTable.id, participantIds(cycle, currentUser)),
+      inArray(usersTable.id, ids(queryParams.data.userIds)),
+    )) : [];
+    const scores = await db.select().from(scoresTable).where(and(
+      scoreScope(cycle), overlay ? inArray(scoresTable.userId, users.map(u => u.id)) : undefined,
+    ));
+    for (const user of overlay ? users : [null]) {
+      const name = user ? [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email : cycle.name;
+      const answers = user ? scores.filter(score => score.userId === user.id) : scores;
       series.push({
-        label: label([u.firstName, u.lastName].filter(Boolean).join(" ") || u.email, primary.status),
+        label: cycle.status === "completed" ? name : name + " (provisional)",
         questionSetSignature: context.signature,
-        scores: aggregateDomains(allDomains, context.domainByQuestionId, scores).map(d => d.score),
-        color: COLORS[idx % COLORS.length],
-      });
-    }
-  } else {
-    for (const [idx, cycleId] of [assessmentId, ...(compareAssessmentIds ?? [])].entries()) {
-      const cycle = idx === 0 ? primary : (await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, cycleId)))[0];
-      if (!cycle || !canAccessCycle(cycle)) continue;
-      const result = await cycleScores(cycleId, allDomains);
-      series.push({
-        label: label(cycle.name, cycle.status),
-        questionSetSignature: result.questionSetSignature,
-        scores: result.domainScores.map(d => d.score),
-        color: COLORS[idx % COLORS.length],
+        scores: aggregateDomains(allDomains, context.domainByQuestionId, answers).map(d => d.score),
+        color: COLORS[series.length % COLORS.length],
       });
     }
   }
@@ -199,7 +187,7 @@ router.get("/scores/progress", requireAuth, async (req: any, res): Promise<void>
   }
 
   const cycles = await db.select().from(assessmentCyclesTable)
-    .where(and(eq(assessmentCyclesTable.companyId, companyId), eq(assessmentCyclesTable.status, "completed")));
+    .where(and(cycleScope(currentUser, companyId), eq(assessmentCyclesTable.status, "completed")));
   const selection = await completedAssessments(companyId, cycles);
   res.json(GetProgressOverTimeResponse.parse(await completedProgress(selection)));
 });

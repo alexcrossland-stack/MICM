@@ -8,8 +8,11 @@ type Row = Record<string, any>;
 type TableRef = { __name: string; [key: string]: any };
 type ColumnRef = { table: string; name: string };
 type Predicate =
+  | { kind: "email"; column: ColumnRef; value: string }
+  | { kind: "unexpired"; column: ColumnRef }
   | { kind: "eq"; column: ColumnRef; value: any }
   | { kind: "and"; predicates: Predicate[] }
+  | { kind: "or"; predicates: Predicate[] }
   | { kind: "inArray"; column: ColumnRef; values: any[] }
   | { kind: "notEq"; column: ColumnRef; value: any };
 
@@ -284,8 +287,11 @@ const mock = vi.hoisted(() => {
 
   function matches(row: Row, predicate?: Predicate): boolean {
     if (!predicate) return true;
+    if (predicate.kind === "email") return row[predicate.column.name].trim().toLowerCase() === predicate.value;
+    if (predicate.kind === "unexpired") return row[predicate.column.name] > new Date();
     if (predicate.kind === "eq") return row[predicate.column.name] === predicate.value;
     if (predicate.kind === "and") return predicate.predicates.every((item) => matches(row, item));
+    if (predicate.kind === "or") return predicate.predicates.some((item) => matches(row, item));
     if (predicate.kind === "inArray") return predicate.values.includes(row[predicate.column.name]);
     if (predicate.kind === "notEq") return row[predicate.column.name] !== predicate.value;
     return true;
@@ -355,6 +361,7 @@ const mock = vi.hoisted(() => {
   }
 
   class InsertBuilder {
+    onConflictDoNothing() { return this; }
     private input: Row | Row[] = {};
     private insertedRows: Row[] | undefined;
 
@@ -426,6 +433,7 @@ const mock = vi.hoisted(() => {
         .filter((row) => matches(row, this.predicate))
         .map((row) => {
           Object.assign(row, this.updates, { updatedAt: cloneDate(now) });
+          if (row.completedAt?.text === "transaction_timestamp()") row.completedAt = cloneDate(now);
           return row;
         });
       return this.updatedRows;
@@ -455,6 +463,7 @@ const mock = vi.hoisted(() => {
   }
 
   const db = {
+    execute: vi.fn(),
     async transaction<T>(callback: (tx: any) => Promise<T>): Promise<T> {
       const before = structuredClone(state.rows);
       try { return await callback(db); } catch (error) { state.rows = before; throw error; }
@@ -473,10 +482,15 @@ const mock = vi.hoisted(() => {
 
   const eq = (column: ColumnRef, value: any): Predicate => ({ kind: "eq", column, value });
   const and = (...predicates: Predicate[]): Predicate => ({ kind: "and", predicates });
-  const inArray = (column: ColumnRef, values: any[]): Predicate => ({ kind: "inArray", column, values });
+  const inArray = (column: ColumnRef, values: any[] | SelectBuilder): Predicate => ({
+    kind: "inArray", column,
+    values: values instanceof SelectBuilder ? values.execute().map(row => Object.values(row)[0]) : values,
+  });
   const count = () => ({ kind: "count" });
   const sql = (strings: TemplateStringsArray, ...values: any[]) => {
     const text = String.raw({ raw: strings }, ...values.map((value) => value?.name ?? ""));
+    if (text.includes("lower(btrim")) return { kind: "email", column: values[0], value: values[1] };
+    if (text.includes("clock_timestamp()")) return { kind: "unexpired", column: values[0] };
     if (text.includes("!=")) return { kind: "notEq", column: values[0], value: "completed" };
     if (text.includes("desc")) return { kind: "orderDesc", column: values[0] };
     return { kind: "raw", text };
@@ -488,7 +502,9 @@ const mock = vi.hoisted(() => {
   return { state, reset, tables: { ...tables, assessmentQuestionsTable }, db, pool, eq, and, inArray, count, sql, clerkInvitationCreate };
 });
 
+const getUser = vi.hoisted(() => vi.fn());
 vi.mock("@clerk/express", () => ({
+  clerkClient: { users: { getUser } },
   clerkMiddleware: () => (_req: any, _res: any, next: () => void) => next(),
   getAuth: () => ({ userId: mock.state.authUserId }),
   createClerkClient: () => ({
@@ -501,6 +517,8 @@ vi.mock("@clerk/express", () => ({
 vi.mock("drizzle-orm", () => ({
   eq: mock.eq,
   and: mock.and,
+  or: (...predicates: Predicate[]) => ({ kind: "or", predicates }),
+  isNull: (column: ColumnRef) => mock.eq(column, null),
   inArray: mock.inArray,
   count: mock.count,
   sql: mock.sql,
@@ -734,6 +752,10 @@ describe("saved assessment questions", () => {
   });
 
   it("completes a customised assessment using only included questions, including custom evidence and exports", async () => {
+    // The simulated completion transaction runs on 1 January 2026.
+    Object.assign(mock.state.rows.assessmentCycles.find(c => c.id === 103)!, {
+      createdAt: new Date("2025-12-01"), completedAt: new Date("2025-12-15"), updatedAt: new Date("2026-02-01"),
+    });
     const set = await getSet();
     const saved = await saveSet([...set.questions.map((q: Row) => ({ ...q, isIncluded: false })), { categoryId: 1, name: "QA custom question", description: "Custom supporting text", baselineDescription: "QA baseline", excellenceDescription: "QA excellence", orderIndex: 0, isIncluded: true }]);
     expect(saved.status).toBe(200);
@@ -750,8 +772,6 @@ describe("saved assessment questions", () => {
     expect((await request(app).patch("/api/assessments/101").send({ status: "completed", expectedQuestionsVersion: 2 })).status).toBe(200);
     const results = await request(app).get("/api/assessments/101/results");
     expect(results.body.aggregateScores).toEqual(expect.arrayContaining([expect.objectContaining({ domainId: 1, score: 4 }), expect.objectContaining({ domainId: 2, score: null })]));
-    mock.state.rows.assessmentCycles.find(c => c.id === 101)!.createdAt = new Date("2027-01-01T00:00:00Z");
-    mock.state.rows.assessmentCycles.find(c => c.id === 101)!.updatedAt = new Date("2027-01-01T00:00:00Z");
     for (const format of ["csv", "pdf", "xlsx"]) {
       const response = await request(app).get(`/api/reports/company/1/export?template=operational_detail&format=${format}`);
       expect(response.status).toBe(200);
@@ -781,6 +801,116 @@ describe("saved assessment questions", () => {
 afterEach(() => {
   delete process.env.CLERK_SECRET_KEY;
   delete process.env.PUBLIC_APP_URL;
+});
+
+describe("invitation management", () => {
+  beforeEach(() => {
+    mock.reset();
+    getUser.mockReset().mockImplementation(async (id) => ({
+      id, emailAddresses: [{ emailAddress: " NEW@example.test ", verification: { status: "verified" } }],
+    }));
+  });
+  const path = "/api/invitations";
+  const recipient = { email: "new@example.test", role: "company_user", companyId: 1 };
+  async function issue() {
+    signInAs("clerk-admin-a");
+    const { body } = await request(app).post(path).send(recipient).expect(201);
+    signInAs("new-identity");
+    return body.token as string;
+  }
+  const accept = (token: string) => request(app).post(path + "/accept").send({ token, email: recipient.email });
+
+  it("requires a verified address on the authenticated identity, not the request", async () => {
+    const token = await issue();
+    for (const [emailAddress, status] of [["new+other@example.test", "verified"], [recipient.email, "unverified"]]) {
+      getUser.mockResolvedValueOnce({ id: "new-identity", emailAddresses: [{ emailAddress, verification: { status } }] });
+      await accept(token).expect(403);
+    }
+    getUser.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("unavailable"));
+    await accept(token).expect(503);
+    await accept(token).expect(503);
+    expect(mock.state.rows.invitations[0].status).toBe("pending");
+    const joined = await accept(token).expect(200);
+    expect(joined.body).toMatchObject({ ...recipient, clerkUserId: "new-identity" });
+    await accept(token).expect(409);
+  });
+
+  it("never transfers, reactivates or duplicates a membership", async () => {
+    const token = await issue();
+    signInAs(mock.state.rows.users[4].clerkUserId);
+    await accept(token).expect(409);
+    const user = mock.state.rows.users[4];
+    expect(user.companyId).toBe(2);
+    user.isActive = false;
+    await accept(token).expect(403);
+    signInAs("new-identity");
+    user.email = " New@example.test ";
+    await accept(token).expect(409);
+    expect(mock.state.rows.invitations[0].status).toBe("pending");
+    expect(mock.state.rows.users[4].isActive).toBe(false);
+  });
+
+  it("rejects legacy links, expiry, revoked issuers and archived destinations", async () => {
+    const token = await issue();
+    const inv = mock.state.rows.invitations[0];
+    const { token: digest, expiresAt } = inv;
+    inv.token = token;
+    await accept(token).expect(404);
+    inv.token = digest;
+    inv.expiresAt = new Date(0);
+    await accept(token).expect(409);
+    mock.state.rows.invitations[0].expiresAt = expiresAt;
+    mock.state.rows.users[1].role = "company_user";
+    await accept(token).expect(403);
+    mock.state.rows.users[1].role = "company_admin";
+    mock.state.rows.companies[0].isActive = false;
+    await accept(token).expect(409);
+    signInAs("clerk-super");
+    await request(app).post(path).send({ ...recipient, email: "other@example.test" }).expect(409);
+    expect(mock.state.rows.invitations[0].status).toBe("pending");
+  });
+
+  it("refuses duplicate pending recipients and cancelled invitations", async () => {
+    const token = await issue();
+    signInAs("clerk-super");
+    await request(app).post(path).send({ ...recipient, email: " NEW@example.test " }).expect(409);
+    const { id } = mock.state.rows.invitations[0];
+    await request(app).post(`${path}/${id}/cancel`).expect(200);
+    signInAs("new-identity");
+    await accept(token).expect(409);
+    expect(mock.state.rows.auditLogs.map(row => row.eventType)).toEqual(["invitation.created", "invitation.cancelled"]);
+  });
+
+  it("never exposes a token in lists or to a different tenant", async () => {
+    const { body } = await request(app).post(path).send(recipient).expect("Cache-Control", "no-store").expect(201);
+    expect(body.token).toMatch(/^[a-f0-9]{64}$/);
+    expect(Math.abs(Date.parse(body.expiresAt) - Date.now() - 7 * 86400000)).toBeLessThan(5000);
+    expect(mock.state.rows.invitations[0].token).not.toEqual(body.token);
+    const globalList = await request(app).get(path).expect(200);
+    expect(globalList.body[0]).not.toHaveProperty("token");
+    expect(JSON.stringify(mock.state.rows.auditLogs)).not.toContain(body.token);
+    signInAs("clerk-admin-a");
+    const list = await request(app).get(path).expect(200);
+    expect(list.body).toEqual([expect.objectContaining(recipient)]);
+    expect(list.body[0]).not.toHaveProperty("token");
+    signInAs("clerk-admin-b");
+    await request(app).get(path).expect(200, []);
+    await request(app).post(`${path}/${body.id}/cancel`).expect(404);
+    signInAs("clerk-admin-a");
+    await request(app).post(`${path}/${body.id}/cancel`).expect(200);
+    await request(app).get(path).expect(200, []);
+  });
+
+  it("denies management without an active administrator", async () => {
+    for (const id of ["clerk-user-a", "unmapped"]) {
+      signInAs(id);
+      await request(app).get(path).expect(403);
+      await request(app).post(path).send(recipient).expect(403);
+      await request(app).post(path + "/1/cancel").expect(403);
+    }
+    signInAs("");
+    await request(app).post(path + "/accept").expect(401);
+  });
 });
 
 describe("health checks", () => {
@@ -987,7 +1117,7 @@ describe("tenant isolation and role permissions", () => {
     signInAs("clerk-user-a");
     const userResponse = await request(app).get("/api/assessments").query({ companyId: 2 });
     expect(userResponse.status).toBe(200);
-    expect(userResponse.body.map((assessment: any) => assessment.companyId)).toEqual([1, 1, 1]);
+    expect(userResponse.body.map((assessment: Row) => [assessment.companyId, assessment.id])).toEqual([[1, 102], [1, 103]]);
   });
 
   it("blocks cross-company reads and mutations for Company Admins and Company Users", async () => {
@@ -1225,6 +1355,164 @@ describe("company info", () => {
   });
 });
 
+describe("assigned work scope", () => {
+  beforeEach(() => {
+    mock.reset();
+    const rows = mock.state.rows;
+    for (const companyId of [1, 2]) {
+      rows.users.push({ ...rows.users[2], id: 10 + companyId, companyId,
+        clerkUserId: "peer-" + companyId, email: "peer" + companyId + "@example.test", firstName: "Peer" });
+      rows.actions.push({ ...rows.actions[companyId - 1], id: 10 + companyId, assignedUserId: 10 + companyId, status: "completed" });
+    }
+    // A global scorer, a local participant without scores and a stale foreign assignment.
+    for (const userId of [1, 2, 5]) {
+      rows.assessmentAssignees.push({ ...rows.assessmentAssignees[1], userId, id: 20 + userId });
+    }
+    for (const userId of [1, 5, 11]) {
+      rows.scores.push(...rows.scores.slice(0, 3).map(s => ({
+        ...s, id: 100 * userId + s.id, userId, score: userId === 1 ? 1 : 0, notes: "Hidden score",
+      })));
+    }
+    rows.criterionNotes.push({ ...rows.criterionNotes[0], id: 3, authorUserId: 5, note: "Foreign author" });
+    signInAs("clerk-user-a");
+  });
+
+  const read = async (path: string) => (await request(app).get("/api/" + path).expect(200)).body;
+
+  it.each([1, 2])("keeps lists, progress, summaries and totals consistent for company %i", async companyId => {
+    signInAs(companyId === 1 ? "clerk-user-a" : "clerk-user-b");
+    const ids = companyId === 1 ? [102, 103] : [201, 202];
+    expect((await read("assessments")).map((c: Row) => c.id)).toEqual(ids);
+    expect((await read("scores/progress?companyId=" + companyId)).cycles.map((c: Row) => c.assessmentId)).toEqual([ids[1]]);
+    expect((await read("actions")).map((a: Row) => a.id)).toEqual([companyId]);
+    expect(await read("actions/summary?companyId=" + companyId)).toMatchObject({ total: 1, completed: 0 });
+    expect(await read("companies/" + companyId + "/dashboard")).toMatchObject({
+      totalUsers: 1, totalAssessments: 2, completedAssessments: 1, activeActions: 1, completedActions: 0,
+    });
+    signInAs("peer-" + companyId);
+    expect(await read("assessments")).toEqual([]);
+    expect((await read("scores/progress?companyId=" + companyId)).cycles).toEqual([]);
+    expect(await read("companies/" + companyId + "/dashboard")).toMatchObject({
+      totalAssessments: 0, completedAssessments: 0, latestAssessmentId: null, latestCompletedAt: null,
+      latestCycleScore: null, activeActions: 0, completedActions: 1,
+    });
+    expect(await read("actions/" + (10 + companyId))).toMatchObject({ assessmentId: null });
+    expect(await read("actions?assessmentId=" + ids[1])).toEqual([]);
+  });
+
+  it("denies unassigned detail, score and radar reads including a substituted primary cycle", async () => {
+    for (const path of ["assessments/101", "scores?assessmentId=101", "scores/radar?assessmentId=101&compareAssessmentIds=103",
+      "actions/11", "users/2"]) {
+      await request(app).get("/api/" + path).expect(404);
+    }
+    await request(app).get("/api/companies/1/users").expect(403);
+    expect(await read("users/3")).toMatchObject({ id: 3 });
+    expect((await read("scores/radar?assessmentId=103&compareAssessmentIds=101,102,202")).series.map((s: Row) => s.label))
+      .toEqual(["A Complete", "A Active (provisional)"]);
+  });
+
+  it("scopes the candidates before ranking or flagging an undated completion", async () => {
+    const hidden = mock.state.rows.assessmentCycles.find(c => c.id === 101)!;
+    hidden.status = "completed";
+    for (const date of [new Date("2026-05-01"), null]) {
+      hidden.completedAt = date;
+      expect(await read("companies/1/dashboard")).toMatchObject({
+        totalAssessments: 2, completedAssessments: 1, latestAssessmentId: 103,
+        latestCycleScore: 2.25, completionDateNeedsReview: false,
+      });
+      expect(await read("scores/progress?companyId=1")).toMatchObject({
+        completionDateNeedsReview: false, cycles: [{ assessmentId: 103, overallScore: 2.25 }],
+      });
+    }
+    signInAs("clerk-admin-a");
+    expect(await read("companies/1/dashboard")).toMatchObject({
+      completedAssessments: 2, latestAssessmentId: null, completionDateNeedsReview: true,
+    });
+  });
+
+  it("uses only authorised contributors across reports, exports and programme benchmarks", async () => {
+    const { criterionNotes } = mock.state.rows;
+    criterionNotes.push({ ...criterionNotes[0], id: 4, authorUserId: 1, note: "Global evidence" });
+    signInAs("clerk-admin-a");
+    const report = await read("reports/company/1");
+    expect(report.progressData.cycles).toMatchObject([{ assessmentId: 103, overallScore: 2.25 }]);
+    expect(report.latestResults.criterionNotes.map((n: Row) => n.authorUserId)).toEqual([2]);
+    expect(report.assessmentCycles.find((c: Row) => c.id === 103).completedUserIds.sort()).toEqual([2, 3]);
+    const csv = await request(app).get("/api/reports/company/1/export?template=operational_detail").expect(200);
+    expect(csv.text).toContain("1,Strategy,2,Weak,2.25");
+    expect(csv.text).not.toMatch(/Global evidence|Foreign author|Hidden score|Super Admin/);
+    signInAs("clerk-super");
+    expect((await read("reports/cross-company-radar?companyIds=1")).series[0].scores).toEqual([2, 2.5]);
+    expect((await read("reports/superadmin")).companySummaries.find((c: Row) => c.companyId === 1).latestOverallScore).toBe(2.25);
+    expect((await read("reports/programme")).heatmap.find((c: Row) => c.companyId === 1).overallScore).toBe(2.25);
+    expect((await read("reports/company/1")).criterionNotes.map((n: Row) => n.authorUserId).sort()).toEqual([1, 2]);
+  });
+
+  it.each([
+    ["clerk-user-a", [3], ["User A"]],
+    ["clerk-admin-a", [2, 3], ["Admin A", "User A"]],
+    ["clerk-super", [1, 2, 3], ["Super Admin", "Admin A", "User A"]],
+  ] as const)("scopes names and answers separately from aggregate contributions for %s", async (actor, visible, labels) => {
+    signInAs(actor);
+    const cycle = await read("assessments/103");
+    expect(cycle.assignedUserIds.sort()).toEqual(visible);
+    expect(cycle.completedUserIds.sort()).toEqual(visible);
+    const results = await read("assessments/103/results");
+    expect(results.userScores.map((s: Row) => s.userId).sort()).toEqual(visible);
+    expect(results.aggregateScores.map((s: Row) => s.score)).toEqual([2, 2.5]);
+    expect(results.criterionNotes.map((n: Row) => n.authorUserId)).toEqual([2]);
+    expect(await read("assessment-criterion-notes?assessmentId=103")).toEqual(results.criterionNotes);
+    const scores = await read("scores?assessmentId=103");
+    expect([...new Set(scores.map((s: Row) => s.userId))].sort()).toEqual(actor === "clerk-super" ? [1, 3] : [3]);
+    expect(await read("scores?assessmentId=103&userId=5")).toEqual([]);
+    const overlay = await read("scores/radar?assessmentId=103&userIds=1,2,3,4,5,11,12");
+    expect(overlay.series.map((s: Row) => s.label).sort()).toEqual([...labels].sort());
+    expect((await read("scores/radar?assessmentId=103")).series[0].scores).toEqual([2, 2.5]);
+    expect((await read("scores/progress?companyId=1")).cycles.at(-1).overallScore).toBe(2.25);
+    expect((await read("companies/1/dashboard")).latestCycleScore).toBe(2.25);
+  });
+
+  it("allows only status changes on assigned actions and rechecks membership on the next request", async () => {
+    const patch = (id: number, data: Row) => request(app).patch("/api/actions/" + id).send(data);
+    for (const field of ["assignedUserId", "priority", "title", "description", "dueDate", "completedDate", "companyId", "extra"]) {
+      await patch(1, { status: "completed", [field]: null }).expect(403);
+    }
+    await patch(1, { status: "invalid" }).expect(400);
+    await patch(11, { status: "completed" }).expect(404);
+    expect(mock.state.rows.actions[0].status).toBe("not_started");
+    expect(mock.state.rows.auditLogs).toHaveLength(0);
+    expect((await patch(1, { status: "completed" }).expect(200)).body.completedDate).toBeTruthy();
+    expect((await patch(1, { status: "in_progress" }).expect(200)).body.completedDate).toBeNull();
+    mock.state.rows.users[2].companyId = 2;
+    expect(await read("assessments")).toEqual([]);
+    expect(await read("actions")).toEqual([]);
+    await request(app).get("/api/assessments/103").expect(403);
+  });
+
+  it("does not re-expose hidden identities through a company report or an action after reassignment", async () => {
+    await request(app).get("/api/reports/company/1").expect(403);
+    signInAs("clerk-admin-a");
+    mock.state.rows.actions.push({ ...mock.state.rows.actions[0], id: 20, assignedUserId: 5, assessmentId: 202 });
+    const report = await read("reports/company/1");
+    expect(report.assessmentCycles.find((c: Row) => c.id === 103).assignedUserIds.sort()).toEqual([2, 3]);
+    expect(report.criterionNotes.map((n: Row) => n.authorUserId)).toEqual([2]);
+    expect(report.latestResults.aggregateScores.map((s: Row) => s.score)).toEqual([2, 2.5]);
+    expect(report.actions.find((a: Row) => a.id === 20)).toMatchObject({ assignedUserId: null, assessmentId: null });
+    expect(await read("actions/20")).toMatchObject({ assignedUserId: null, assessmentId: null });
+    expect(await read("actions?assignedUserId=5")).toEqual([]);
+    expect(await read("actions?assessmentId=202")).toEqual([]);
+  });
+
+  it("preserves completion locks without naming a hidden scorer in missing sections", async () => {
+    signInAs("clerk-admin-a");
+    mock.state.rows.assessmentAssignees.push({ ...mock.state.rows.assessmentAssignees[0], userId: 1, id: 40 });
+    const response = await request(app).patch("/api/assessments/102").send({ status: "completed" }).expect(400);
+    expect(response.body.missingSections.some((s: Row) => s.userId === null)).toBe(true);
+    expect(response.body.missingSections.every((s: Row) => s.userId === 3 || s.userId === null)).toBe(true);
+    expect(response.text).not.toContain("Super Admin");
+  });
+});
+
 describe("assessment lifecycle", () => {
   beforeEach(() => {
     mock.reset();
@@ -1305,6 +1593,57 @@ describe("assessment lifecycle", () => {
     expect(
       (await request(app).post("/api/scores").send({ assessmentId, scores: [{ criterionId: 1, score: 4 }] })).status,
     ).toBe(400);
+  });
+
+  it.each([
+    { actor: "clerk-super", userIds: [1, 2, 3] },
+    { actor: "clerk-admin-a", userIds: [2, 3] },
+  ])("keeps the global scorer when $actor adds a participant", async ({ actor, userIds }) => {
+    signInAs("clerk-super");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [{ criterionId: 1, score: 0 }] }).expect(200);
+    signInAs(actor);
+    const saved = await request(app).post("/api/assessments/102/assign").send({ userIds }).expect(200);
+    expect(saved.body.assignedUserIds.sort()).toEqual(userIds);
+    const blocked = await request(app).patch("/api/assessments/102").send({ status: "completed" }).expect(400);
+    const visibleId = actor === "clerk-super" ? 1 : null;
+    const missing = blocked.body.missingSections.filter((section: Row) => section.userId === visibleId);
+    if (actor === "clerk-admin-a") {
+      expect(missing.map((section: Row) => section.userName)).toEqual(["Other participant", "Other participant"]);
+      expect(blocked.body.missingSections.map((section: Row) => section.userId)).not.toContain(1);
+    }
+    signInAs("clerk-super");
+    const retained = await request(app).get("/api/assessments/102").expect(200);
+    expect(retained.body.assignedUserIds.sort()).toEqual([1, 2, 3]);
+    expect(missing.flatMap((section: Row) => section.missingCriteria)).toEqual(["Strategy criterion 2", "Operations criterion 1"]);
+  });
+
+  it("does not create a locked global participant for an empty score save", async () => {
+    signInAs("clerk-super");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [] }).expect(200, []);
+    expect((await request(app).get("/api/assessments/102")).body.assignedUserIds).toEqual([3]);
+  });
+
+  it("retains inactive respondents, rejects their removal and blocks incomplete work", async () => {
+    signInAs("clerk-user-a");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [{ criterionId: 1, score: 0 }] }).expect(200);
+    mock.state.rows.users.find(u => u.id === 3)!.isActive = false;
+    signInAs("clerk-admin-a");
+    const assign = (userIds: number[]) => request(app).post("/api/assessments/102/assign").send({ userIds });
+    await assign([2, 3]).expect(200);
+    await assign([2]).expect(409);
+    await assign([3]).expect(200);
+    const blocked = await request(app).patch("/api/assessments/102").send({ status: "completed" }).expect(400);
+    expect(blocked.body.missingSections.map((s: Row) => s.userId)).toEqual([3, 3]);
+  });
+
+  it("rejects new global, inactive and unknown participants even with a matching company", async () => {
+    mock.state.rows.users.find(u => u.id === 1)!.companyId = 1;
+    mock.state.rows.users.find(u => u.id === 3)!.isActive = false;
+    signInAs("clerk-admin-a");
+    for (const id of [1, 3, 999]) {
+      await request(app).post("/api/assessments/101/assign").send({ userIds: [2, id] }).expect(400);
+    }
+    expect((await request(app).get("/api/assessments/101")).body.assignedUserIds).toEqual([]);
   });
 
   it("allows Super Admins to score and complete a selected company assessment without prior assignment", async () => {
@@ -1460,6 +1799,7 @@ describe("dashboard, report, and analytics smoke coverage", () => {
       completedAt: new Date("2026-02-15"), updatedAt: new Date("2026-05-01"),
     });
     assessmentQuestions.find(q => q.id === 1011)!.name = "Historical wording";
+    assessmentAssignees.push({ assessmentId: 101, userId: 3, completedAt: new Date("2026-02-15") });
     assessmentAssignees.push({ assessmentId: 103, userId: 1, completedAt: new Date(completion) });
     scores.splice(0, 3);
     for (const [assessmentId, userId, values] of [

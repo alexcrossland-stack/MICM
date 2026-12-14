@@ -3,7 +3,7 @@ import { latestRadar } from "@/hooks/useCompletedRadar";
 import { useCurrentUser } from "@/hooks/useAuth";
 import { useSelectedCompany } from "@/hooks/useSelectedCompany";
 import {
-  useGetCompanyReport,
+  useListActions,
   useGetProgressOverTime,
   useGetCompanyDashboard,
   useListCompanies,
@@ -75,26 +75,22 @@ function StatCard({
 }
 
 export default function AnalyticsPage() {
-  const { isSuperAdmin, isCompanyAdmin, role } = useCurrentUser();
+  const { isSuperAdmin, isCompanyAdmin, isCompanyUser, userId } = useCurrentUser();
   const { selectedCompanyId, setSelectedCompanyId, targetCompanyId } = useSelectedCompany();
-  const canReport = isSuperAdmin || isCompanyAdmin;
 
   const { data: companies } = useListCompanies({ isActive: true }, { query: { enabled: isSuperAdmin } as any });
 
-  const { data: report } = useGetCompanyReport(
-    targetCompanyId ?? 0,
-    {},
-    { query: { enabled: !!targetCompanyId && canReport } as any },
-  );
-  const { data: dashboard } = useGetCompanyDashboard(targetCompanyId ?? 0, {
-    query: { enabled: !!targetCompanyId && !canReport } as any,
-  });
-  const { data: userProgress } = useGetProgressOverTime(
+  const { data: actionRows } = useListActions(
     { companyId: targetCompanyId ?? 0 },
-    { query: { enabled: !!targetCompanyId && !canReport } as any },
+    { query: { enabled: !!targetCompanyId } as any },
   );
-  const progress = canReport ? report?.progressData : userProgress;
-  const summary = canReport ? report : dashboard;
+  const { data: summary } = useGetCompanyDashboard(targetCompanyId ?? 0, {
+    query: { enabled: !!targetCompanyId } as any,
+  });
+  const { data: progress } = useGetProgressOverTime(
+    { companyId: targetCompanyId ?? 0 },
+    { query: { enabled: !!targetCompanyId } as any },
+  );
 
   const { data: targets } = useListTargets(
     { companyId: targetCompanyId ?? 0 },
@@ -106,9 +102,8 @@ export default function AnalyticsPage() {
   });
 
   const radarData = latestRadar(summary);
-  const actions = canReport ? report?.actions ?? [] : [];
-  const completedCount = canReport ? report?.assessmentCycles.filter(a => a.status === "completed").length ?? 0
-    : dashboard?.completedAssessments ?? 0;
+  const actions = (actionRows ?? []).filter(action => !isCompanyUser || action.assignedUserId === userId);
+  const completedCount = summary?.completedAssessments ?? 0;
 
   const actionsByStatus = Object.entries(STATUS_CONFIG).map(([status, cfg]) => ({
     status,
@@ -236,7 +231,7 @@ export default function AnalyticsPage() {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <StatCard
               label="Total Assessments"
-              value={(canReport ? report?.assessmentCycles.length : dashboard?.totalAssessments) ?? 0}
+              value={summary?.totalAssessments ?? 0}
               icon={BarChart3}
             />
             <StatCard
@@ -439,7 +434,7 @@ export default function AnalyticsPage() {
             <Card className="border-card-border">
               <CardContent className="py-12 text-center">
                 <Zap className="w-8 h-8 text-muted-foreground/40 mx-auto mb-3" />
-                <p className="text-sm text-muted-foreground">No improvement actions recorded yet.</p>
+                <p className="text-sm text-muted-foreground">{isCompanyUser ? "No actions assigned to you" : "No improvement actions recorded yet."}</p>
               </CardContent>
             </Card>
           ) : (

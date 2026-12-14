@@ -302,35 +302,38 @@ export interface UserPasswordResetResponse {
   status: UserPasswordResetResponseStatus;
 }
 
-export type InvitationRole =
-  (typeof InvitationRole)[keyof typeof InvitationRole];
+export type InvitationSummaryRole =
+  (typeof InvitationSummaryRole)[keyof typeof InvitationSummaryRole];
 
-export const InvitationRole = {
+export const InvitationSummaryRole = {
   super_admin: "super_admin",
   company_admin: "company_admin",
   company_user: "company_user",
 } as const;
 
-export type InvitationStatus =
-  (typeof InvitationStatus)[keyof typeof InvitationStatus];
+export type InvitationSummaryStatus =
+  (typeof InvitationSummaryStatus)[keyof typeof InvitationSummaryStatus];
 
-export const InvitationStatus = {
+export const InvitationSummaryStatus = {
   pending: "pending",
   accepted: "accepted",
   expired: "expired",
 } as const;
 
-export interface Invitation {
+export interface InvitationSummary {
   id: number;
   email: string;
-  role: InvitationRole;
+  role: InvitationSummaryRole;
   /** @nullable */
   companyId?: number | null;
-  token: string;
-  status: InvitationStatus;
+  status: InvitationSummaryStatus;
   createdAt: string;
   expiresAt: string;
 }
+
+export type CreatedInvitation = InvitationSummary & {
+  token: string;
+};
 
 export type CreateInvitationBodyRole =
   (typeof CreateInvitationBodyRole)[keyof typeof CreateInvitationBodyRole];
@@ -349,6 +352,7 @@ export interface CreateInvitationBody {
 }
 
 export interface AcceptInvitationBody {
+  /** @pattern ^[a-f0-9]{64}$ */
   token: string;
 }
 
