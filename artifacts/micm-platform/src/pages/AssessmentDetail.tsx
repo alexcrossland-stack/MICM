@@ -80,6 +80,7 @@ function formatNoteDate(value: string) {
 
 function buildMissingScoreSections(
   assignedUserIds: number[] | undefined,
+  hasHiddenRespondents: boolean,
   users: any[] | undefined,
   domains: Domain[] | undefined,
   scores: Score[] | undefined,
@@ -91,7 +92,7 @@ function buildMissingScoreSections(
   );
   const assignees = assignedUserIds ?? [];
 
-  if (assignees.length === 0) {
+  if (assignees.length === 0 && !hasHiddenRespondents) {
     return [{
       userId: null,
       userName: "No assigned users",
@@ -217,11 +218,14 @@ export default function AssessmentDetailPage() {
   const sortedCriterionNotes = [...(criterionNotes ?? [])].sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
   );
+  const hasHiddenRespondents = isCompanyAdmin && assessment.hasHiddenRespondents === true;
+  const hiddenMissing = hasHiddenRespondents && assessment.hiddenRespondentsReady !== true;
   const missingScoreSections = canManage
-    ? buildMissingScoreSections(assessment.assignedUserIds, displayUsers, domains, scores)
+    ? buildMissingScoreSections(assessment.assignedUserIds, hasHiddenRespondents, displayUsers, domains, scores)
     : [];
   const displayedMissingScoreSections = apiMissingScoreSections.length > 0 ? apiMissingScoreSections : missingScoreSections;
-  const canMarkComplete = !!questionSet?.includedCount && !scoresLoading && !domainsLoading && displayedMissingScoreSections.length === 0;
+  const hasMissingScores = hiddenMissing || displayedMissingScoreSections.length > 0;
+  const canMarkComplete = !!questionSet?.includedCount && !scoresLoading && !domainsLoading && !hasMissingScores;
   const locked = new Set([...assessment.completedUserIds, ...(scores ?? []).map(s => s.userId)]);
   const assignableUsers = getAssignableAssessmentUsers(users, locked);
   const selectableIds = new Set(assignableUsers.map(user => user.id));
@@ -378,7 +382,7 @@ export default function AssessmentDetailPage() {
         )}
       </div>
 
-      {canManage && assessment.status === "active" && displayedMissingScoreSections.length > 0 && (
+      {canManage && assessment.status === "active" && hasMissingScores && (
         <Card className="border-card-border border-yellow-200 bg-yellow-50/60 dark:border-yellow-900/60 dark:bg-yellow-950/20">
           <CardHeader className="pb-2">
             <CardTitle className="text-base flex items-center gap-2">
@@ -387,9 +391,14 @@ export default function AssessmentDetailPage() {
             </CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
-            <p className="text-sm text-muted-foreground">
+            {displayedMissingScoreSections.length > 0 && <p className="text-sm text-muted-foreground">
               Required scores are missing. Complete the sections below before marking this assessment completed.
-            </p>
+            </p>}
+            {hiddenMissing && (
+              <p role="alert" className="text-sm">
+                A participant outside the company list still has required scores missing. Ask a Super Admin to follow up before completing this assessment.
+              </p>
+            )}
             {completionMessage && <p className="text-sm text-yellow-800 dark:text-yellow-300">{completionMessage}</p>}
             {scores && (inactiveMissing.length > 0 || outsideMissing) && (
               <div role="alert" className="space-y-2 text-sm">
@@ -441,8 +450,13 @@ export default function AssessmentDetailPage() {
                 );
               })}
             </div>
-          ) : (
+          ) : !hasHiddenRespondents && (
             <p className="text-sm text-muted-foreground">No users assigned yet</p>
+          )}
+          {hasHiddenRespondents && (
+            <p className="text-sm text-muted-foreground">
+              {hiddenMissing ? "Other participants: scores pending" : "Other participants: all required scores submitted"}
+            </p>
           )}
         </CardContent>
       </Card>}

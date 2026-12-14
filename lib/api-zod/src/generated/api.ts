@@ -682,26 +682,43 @@ export const GetAssessmentParams = zod.object({
   id: zod.coerce.number(),
 });
 
-export const GetAssessmentResponse = zod.object({
-  completedAt: zod
-    .string()
-    .nullish()
-    .describe(
-      "Immutable cycle completion time in ISO 8601, or null for unfinished or undated historic cycles.",
-    ),
-  questionsVersion: zod.number().min(1).optional(),
-  id: zod.number(),
-  companyId: zod.number(),
-  name: zod.string(),
-  description: zod.string().nullish(),
-  status: zod.enum(["draft", "active", "completed"]),
-  startDate: zod.string().nullish(),
-  endDate: zod.string().nullish(),
-  assignedUserIds: zod.array(zod.number()),
-  completedUserIds: zod.array(zod.number()),
-  createdAt: zod.string(),
-  updatedAt: zod.string(),
-});
+export const GetAssessmentResponse = zod
+  .object({
+    completedAt: zod
+      .string()
+      .nullish()
+      .describe(
+        "Immutable cycle completion time in ISO 8601, or null for unfinished or undated historic cycles.",
+      ),
+    questionsVersion: zod.number().min(1).optional(),
+    id: zod.number(),
+    companyId: zod.number(),
+    name: zod.string(),
+    description: zod.string().nullish(),
+    status: zod.enum(["draft", "active", "completed"]),
+    startDate: zod.string().nullish(),
+    endDate: zod.string().nullish(),
+    assignedUserIds: zod.array(zod.number()),
+    completedUserIds: zod.array(zod.number()),
+    createdAt: zod.string(),
+    updatedAt: zod.string(),
+  })
+  .and(
+    zod.object({
+      hasHiddenRespondents: zod
+        .boolean()
+        .optional()
+        .describe(
+          "Only for company admins on active assessments. True if any assigned respondents are not visible to the caller.",
+        ),
+      hiddenRespondentsReady: zod
+        .boolean()
+        .optional()
+        .describe(
+          "Only when hasHiddenRespondents is true. True if every hidden respondent has scored every included question.",
+        ),
+    }),
+  );
 
 /**
  * @summary Update an assessment cycle

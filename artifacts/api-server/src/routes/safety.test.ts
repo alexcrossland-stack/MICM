@@ -1732,6 +1732,53 @@ describe("assessment lifecycle", () => {
     mock.reset();
   });
 
+  it("lets a company admin complete a global-only assessment only after all snapshot questions are scored", async () => {
+    const path = "/api/assessments/102";
+    const detail = async () => (await request(app).get(path).expect(200)).body;
+    signInAs("clerk-admin-a");
+    await request(app).post(path + "/assign").send({ userIds: [] }).expect(200);
+    const empty = await detail();
+    expect(empty.hasHiddenRespondents).toBe(false);
+    expect(empty).not.toHaveProperty("hiddenRespondentsReady");
+
+    signInAs("clerk-super");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [{ criterionId: 1, score: 0 }] }).expect(200);
+    // A legacy completion marker is not proof that every required answer exists.
+    mock.state.rows.assessmentAssignees.find(a => a.assessmentId === 102)!.completedAt = new Date();
+    signInAs("clerk-admin-a");
+    expect(await detail()).toEqual({ ...empty, hasHiddenRespondents: true, hiddenRespondentsReady: false });
+    await request(app).patch(path).send({ status: "completed" }).expect(400);
+
+    signInAs("clerk-super");
+    await request(app).post("/api/scores").send({
+      assessmentId: 102, scores: [{ criterionId: 2, score: 0 }, { criterionId: 3, score: 0 }],
+    }).expect(200);
+    signInAs("clerk-admin-a");
+    expect(await detail()).toEqual({ ...empty, hasHiddenRespondents: true, hiddenRespondentsReady: true });
+    await request(app).patch(path).send({ status: "completed" }).expect(200);
+    expect(await detail()).toMatchObject({ status: "completed", assignedUserIds: [], completedUserIds: [] });
+  });
+
+  it("restricts anonymous readiness to active company-admin detail, including mixed assignments", async () => {
+    const path = "/api/assessments/102";
+    const noFlags = (cycle: Row) => {
+      expect(cycle).not.toHaveProperty("hasHiddenRespondents");
+      expect(cycle).not.toHaveProperty("hiddenRespondentsReady");
+    };
+    signInAs("clerk-super");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [{ criterionId: 1, score: 2 }] }).expect(200);
+    noFlags((await request(app).get(path).expect(200)).body);
+    signInAs("clerk-user-a");
+    noFlags((await request(app).get(path).expect(200)).body);
+    signInAs("clerk-admin-a");
+    expect((await request(app).get(path).expect(200)).body).toMatchObject({
+      assignedUserIds: [3], completedUserIds: [], hasHiddenRespondents: true, hiddenRespondentsReady: false,
+    });
+    (await request(app).get("/api/assessments").expect(200)).body.forEach(noFlags);
+    noFlags((await request(app).get("/api/assessments/101").expect(200)).body);
+    noFlags((await request(app).get("/api/assessments/103").expect(200)).body);
+  });
+
   it("covers draft creation, activation, scoring, completion tracking, and final completion", async () => {
     signInAs("clerk-admin-a");
     const createResponse = await request(app)

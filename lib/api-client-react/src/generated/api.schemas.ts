@@ -368,6 +368,13 @@ export interface AssessmentCycle {
   updatedAt: string;
 }
 
+export type AssessmentDetail = AssessmentCycle & {
+  /** Only for company admins on active assessments. True if any assigned respondents are not visible to the caller. */
+  hasHiddenRespondents?: boolean;
+  /** Only when hasHiddenRespondents is true. True if every hidden respondent has scored every included question. */
+  hiddenRespondentsReady?: boolean;
+};
+
 export interface CreateAssessmentBody {
   companyId: number;
   name: string;
