@@ -149,6 +149,15 @@ Each response should include:
   directories, run links, phase, times and sanitized probe results. Build or
   migration failure never switches the link. Check the migration ledger before
   any retry, including a superseded run. Never reuse a failed directory.
+- To retry the same commit, first revoke the release approval and acquire
+  the exclusive host lock. Confirm the failed worktree is neither current
+  nor the approved rollback release, has no live process or traffic, has
+  the expected SHA and is clean. With operator approval use `git worktree
+  move` in the control clone to move only that failed worktree to an unused
+  quarantine path outside releases. Preserve its logs and files. Confirm
+  `git worktree list` and the filesystem both show the candidate path free,
+  release the lock, then repeat all preflight, CI and release-pair approval
+  steps. If any check fails stop and investigate. Never force-remove a tree.
 - A failed restart, verification or PM2 save attempts to restore **only** the
   pre-approved previous pair while approval and expected paths still match.
   Even a verified restoration fails the promotion. An interruption, revoked
