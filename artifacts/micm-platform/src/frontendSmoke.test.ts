@@ -7,6 +7,8 @@ type SmokeRole = "super_admin" | "company_admin" | "company_user";
 const smokeState = vi.hoisted(() => ({
   path: "/",
   assessmentId: "101",
+  inactiveRespondent: false,
+  outsideRespondent: false,
   currentUser: {
     isLoaded: true,
     isSignedIn: true,
@@ -377,9 +379,12 @@ vi.mock("@workspace/api-client-react", () => {
       executive_summary: "executive_summary",
     },
     useAssignAssessment: () => result(undefined),
+    useCreateAssessmentRevision: () => result(undefined),
     useCreateCompany: () => result(undefined),
     useCreateCriterionNote: () => result(undefined),
-    useGetAssessment: () => result(assessments[0]),
+    useGetAssessment: (id: number) => result(smokeState.outsideRespondent
+      ? { ...assessments[0], assignedUserIds: [1, 3] }
+      : assessments.find(a => a.id === id)),
     useGetAssessmentQuestions: () => result({ assessmentId: 101, companyId: 1, version: 1, signature: "fixture", customised: false, canEdit: false, includedCount: 1, questions: domains.flatMap(d => d.categories.flatMap(c => c.criteria.map(q => ({ ...q, assessmentId: 101, sourceCriterionId: q.id, domainId: d.id, domainName: d.name, domainOrder: d.orderIndex, categoryName: c.name, categoryOrder: c.orderIndex, isIncluded: true })))) }),
     useGetStandardAssessmentQuestions: () => result({ version: "a".repeat(64), includedCount: 1, questions: domains.flatMap(d => d.categories.flatMap(c => c.criteria.map(q => ({ ...q, categoryId: c.id, isIncluded: true })))) }),
     useSaveStandardAssessmentQuestions: () => result(undefined),
@@ -454,7 +459,7 @@ vi.mock("@workspace/api-client-react", () => {
     useListCompanies: () => result(companies),
     useListCompanyUsers: vi.fn(() => result([
       { id: 2, firstName: "Admin", lastName: "A", email: "admin@acme.test", role: "company_admin" },
-      { id: 3, firstName: "User", lastName: "A", email: "user@acme.test", role: "company_user" },
+      { id: 3, firstName: "User", lastName: "A", email: "user@acme.test", role: "company_user", isActive: !smokeState.inactiveRespondent },
     ])),
     useListCriterionNotes: () => result(criterionNotes),
     useListDomains: () => result(domains),
@@ -504,6 +509,8 @@ describe("frontend smoke coverage", () => {
   beforeEach(() => {
     smokeState.path = "/";
     smokeState.assessmentId = "101";
+    smokeState.inactiveRespondent = false;
+    smokeState.outsideRespondent = false;
     setRole("company_admin");
   });
 
@@ -719,12 +726,44 @@ describe("frontend smoke coverage", () => {
     expect(companyArchiveConfirmationMatches("Acme Precision", " Acme Precision ")).toBe(true);
   });
 
+  it("blocks incomplete inactive respondents and reserves revisions for Super Admins", () => {
+    smokeState.inactiveRespondent = true;
+    const admin = render(React.createElement(AssessmentDetailPage));
+    expect(admin).toContain("User A");
+    expect(admin).toContain("Ask a Super Admin");
+    expect(admin).toMatch(/disabled=""[^>]*>Mark Completed/);
+    expect(admin).not.toContain("Create revised draft");
+    setRole("super_admin", 1);
+    expect(render(React.createElement(AssessmentDetailPage))).toContain("Create revised draft");
+  });
+
+  it("offers revision guidance for missing outside respondents without assuming inactivity", () => {
+    smokeState.outsideRespondent = true;
+    const admin = render(React.createElement(AssessmentDetailPage));
+    expect(admin).toContain("outside the company");
+    expect(admin).toContain("Ask a Super Admin");
+    expect(admin).not.toContain("inactive participants");
+    setRole("super_admin", 1);
+    expect(render(React.createElement(AssessmentDetailPage))).not.toContain("Create revised draft");
+  });
+
+  it("links a completed assessment to its company's gap analysis without assignment controls", () => {
+    smokeState.assessmentId = "102";
+    setRole("super_admin", 1);
+    const completed = render(React.createElement(AssessmentDetailPage));
+    expect(completed).toContain('href="/analytics?companyId=1"');
+    expect(completed).toContain("View Gap Analysis");
+    expect(completed).not.toContain("Assign Users");
+  });
+
   it("limits assessment assignment options to active company users", () => {
     const assignableUsers = getAssignableAssessmentUsers([
       { id: 2, email: "admin@acme.test", isActive: true },
       { id: 3, email: "inactive@acme.test", isActive: false },
       { id: 4, email: "legacy-active-without-flag@acme.test" },
-    ]);
+      { id: 5, role: "super_admin", isActive: true },
+      { id: 6, role: "company_user", isActive: true },
+    ], new Set([6]));
 
     expect(assignableUsers.map((user) => user.id)).toEqual([2, 4]);
   });
