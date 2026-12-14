@@ -23,10 +23,11 @@ import { ScoreGuide } from "@/components/ScoreGuide";
 // ─── Company / non-admin dashboard ───────────────────────────────────────────
 
 function CompanyDashboard({ companyId }: { companyId: number }) {
+  const { isCompanyUser } = useCurrentUser();
   const { data, isLoading: dashLoading } = useGetCompanyDashboard(companyId);
   const [selectedAssessmentIds, setSelectedAssessmentIds] = useState<number[]>([]);
 
-  const { data: assessments } = useListAssessments(undefined, {
+  const { data: assessments } = useListAssessments({ companyId }, {
     query: { enabled: !!companyId } as any,
   });
 
@@ -63,8 +64,8 @@ function CompanyDashboard({ companyId }: { companyId: number }) {
   if (!data) return null;
 
   const stats = [
-    { label: "Team Members", value: data.totalUsers, icon: Users, color: "text-blue-500" },
-    { label: "Assessments", value: data.totalAssessments, icon: ClipboardList, color: "text-purple-500" },
+    ...(isCompanyUser ? [] : [{ label: "Team Members", value: data.totalUsers, icon: Users, color: "text-blue-500" }]),
+    { label: isCompanyUser ? "Assigned Assessments" : "Assessments", value: data.totalAssessments, icon: ClipboardList, color: "text-purple-500" },
     { label: "Completed", value: data.completedAssessments, icon: CheckCircle2, color: "text-green-500" },
     { label: "Active Actions", value: data.activeActions, icon: Zap, color: "text-orange-500" },
   ];
@@ -77,7 +78,7 @@ function CompanyDashboard({ companyId }: { companyId: number }) {
       </div>
 
       {/* KPI stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className={isCompanyUser ? "grid sm:grid-cols-3 gap-4" : "grid grid-cols-2 lg:grid-cols-4 gap-4"}>
         {stats.map((s) => (
           <Card key={s.label} className="border-card-border">
             <CardContent className="p-4">
@@ -124,7 +125,7 @@ function CompanyDashboard({ companyId }: { companyId: number }) {
             radarData={radarData}
             isLoading={radarLoading}
             chartHeight={300}
-            emptyMessage="Complete an assessment to see your maturity radar chart."
+            emptyMessage={isCompanyUser && !sortedAssessments.length ? "No assessments assigned to you" : "Complete an assessment to see your maturity radar chart."}
           />
           <ScoreGuide variant="compact" />
         </CardContent>
@@ -140,14 +141,14 @@ function CompanyDashboard({ companyId }: { companyId: number }) {
           </Link>
           <Link href="/actions">
             <Button variant="outline" size="sm" className="gap-2">
-              <Zap className="w-4 h-4" />Manage Actions
+              <Zap className="w-4 h-4" />{isCompanyUser ? "My Actions" : "Manage Actions"}
             </Button>
           </Link>
-          <Link href="/reports">
+          {!isCompanyUser && <Link href="/reports">
             <Button variant="outline" size="sm" className="gap-2">
               <BarChart3 className="w-4 h-4" />View Reports
             </Button>
-          </Link>
+          </Link>}
         </CardContent>
       </Card>
     </div>

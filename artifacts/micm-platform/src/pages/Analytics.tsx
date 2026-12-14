@@ -3,7 +3,7 @@ import { assessmentProgressPoints, differentQuestionSets } from "@/lib/assessmen
 import { useCurrentUser } from "@/hooks/useAuth";
 import { useSelectedCompany } from "@/hooks/useSelectedCompany";
 import {
-  useGetCompanyReport,
+  useListActions,
   useGetProgressOverTime,
   useListAssessments,
   useListCompanies,
@@ -76,20 +76,19 @@ function StatCard({
 }
 
 export default function AnalyticsPage() {
-  const { isSuperAdmin, isCompanyAdmin, role } = useCurrentUser();
+  const { isSuperAdmin, isCompanyAdmin, isCompanyUser, userId } = useCurrentUser();
   const { selectedCompanyId, setSelectedCompanyId, targetCompanyId } = useSelectedCompany();
   const [selectedAssessmentIds, setSelectedAssessmentIds] = useState<number[]>([]);
 
   const { data: companies } = useListCompanies({ isActive: true }, { query: { enabled: isSuperAdmin } as any });
 
-  const { data: report, isLoading: reportLoading } = useGetCompanyReport(
-    targetCompanyId ?? 0,
-    {},
+  const { data: actionRows } = useListActions(
+    { companyId: targetCompanyId ?? 0 },
     { query: { enabled: !!targetCompanyId } as any },
   );
 
   const { data: assessments } = useListAssessments(
-    isSuperAdmin && targetCompanyId ? { companyId: targetCompanyId } : undefined,
+    targetCompanyId ? { companyId: targetCompanyId } : undefined,
     { query: { enabled: !!targetCompanyId } as any },
   );
 
@@ -125,7 +124,7 @@ export default function AnalyticsPage() {
 
   // ── Derived data ──────────────────────────────────────────────────────────────
 
-  const actions = report?.actions ?? [];
+  const actions = (actionRows ?? []).filter(action => !isCompanyUser || action.assignedUserId === userId);
   const completedAssessments = (assessments ?? []).filter((a) => a.status === "completed");
 
   const actionsByStatus = Object.entries(STATUS_CONFIG).map(([status, cfg]) => ({
@@ -253,7 +252,7 @@ export default function AnalyticsPage() {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <StatCard
               label="Total Assessments"
-              value={report?.assessmentCycles?.length ?? 0}
+              value={assessments?.length ?? 0}
               icon={BarChart3}
             />
             <StatCard
@@ -456,7 +455,7 @@ export default function AnalyticsPage() {
             <Card className="border-card-border">
               <CardContent className="py-12 text-center">
                 <Zap className="w-8 h-8 text-muted-foreground/40 mx-auto mb-3" />
-                <p className="text-sm text-muted-foreground">No improvement actions recorded yet.</p>
+                <p className="text-sm text-muted-foreground">{isCompanyUser ? "No actions assigned to you" : "No improvement actions recorded yet."}</p>
               </CardContent>
             </Card>
           ) : (

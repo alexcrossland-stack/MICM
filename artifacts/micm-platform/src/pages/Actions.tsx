@@ -1,7 +1,11 @@
 import { useState } from "react";
 import { useCurrentUser } from "@/hooks/useAuth";
 import { useSelectedCompany } from "@/hooks/useSelectedCompany";
-import { getListActionsQueryKey, useListActions, useCreateAction, useUpdateAction, useDeleteAction, useListDomains, useListCompanies, useListUsers, useListAssessments } from "@workspace/api-client-react";
+import {
+  getGetActionsSummaryQueryKey, getGetCompanyDashboardQueryKey, getGetCompanyReportQueryKey,
+  getGetSuperAdminReportQueryKey, getListActionsQueryKey, useListActions, useCreateAction,
+  useUpdateAction, useDeleteAction, useListDomains, useListCompanies, useListUsers, useListAssessments,
+} from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -45,7 +49,8 @@ type ActionForm = {
 const emptyForm: ActionForm = { title: "", description: "", priority: "medium", domainId: "", dueDate: "", status: "not_started", assignedUserId: "", assessmentId: "" };
 
 export default function ActionsPage() {
-  const { isCompanyAdmin, isSuperAdmin } = useCurrentUser();
+  const { isCompanyAdmin, isSuperAdmin, userId } = useCurrentUser();
+  const canManage = isCompanyAdmin || isSuperAdmin;
   const { targetCompanyId, selectedCompanyId, setSelectedCompanyId } = useSelectedCompany();
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -56,11 +61,10 @@ export default function ActionsPage() {
   const [filterAssignedUserId, setFilterAssignedUserId] = useState<string>("all");
   const [filterAssessmentId, setFilterAssessmentId] = useState<string>("all");
 
-  const { data: actions, isLoading } = useListActions(
+  const { data: actionRows, isLoading } = useListActions(
     targetCompanyId
       ? {
           companyId: targetCompanyId,
-          ...(filterStatus !== "all" ? { status: filterStatus } : {}),
           ...(filterAssignedUserId !== "all" ? { assignedUserId: Number(filterAssignedUserId) } : {}),
           ...(filterAssessmentId !== "all" ? { assessmentId: Number(filterAssessmentId) } : {}),
         }
@@ -71,7 +75,7 @@ export default function ActionsPage() {
   const { data: domains } = useListDomains();
   const { data: users } = useListUsers(
     targetCompanyId ? { companyId: targetCompanyId, isActive: true } : {},
-    { query: { enabled: !!targetCompanyId } as any }
+    { query: { enabled: canManage && !!targetCompanyId } as any }
   );
   const { data: assessments } = useListAssessments(
     targetCompanyId ? { companyId: targetCompanyId } : {},
@@ -81,7 +85,26 @@ export default function ActionsPage() {
   const { mutateAsync: updateAction, isPending: updating } = useUpdateAction();
   const { mutateAsync: deleteAction } = useDeleteAction();
 
-  const canManage = isCompanyAdmin || isSuperAdmin;
+  async function refreshActions() {
+    if (!targetCompanyId) return;
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: getListActionsQueryKey() }),
+      qc.invalidateQueries({ queryKey: getGetCompanyDashboardQueryKey(targetCompanyId), refetchType: "all" }),
+      qc.invalidateQueries({ queryKey: getGetSuperAdminReportQueryKey() }),
+      qc.invalidateQueries({ queryKey: getGetActionsSummaryQueryKey({ companyId: targetCompanyId }) }),
+      qc.invalidateQueries({ queryKey: getGetCompanyReportQueryKey(targetCompanyId) }),
+    ]);
+  }
+
+  async function changeStatus(id: number, status: string) {
+    try {
+      await updateAction({ id, data: { status } });
+      await refreshActions();
+      toast({ title: "Status updated" });
+    } catch {
+      toast({ title: "Could not update status", variant: "destructive" });
+    }
+  }
 
   function openCreate() {
     setForm(emptyForm);
@@ -135,7 +158,7 @@ export default function ActionsPage() {
         });
         toast({ title: "Action created" });
       }
-      await qc.invalidateQueries({ queryKey: getListActionsQueryKey() });
+      await refreshActions();
       setCreateOpen(false);
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
@@ -145,11 +168,12 @@ export default function ActionsPage() {
   async function handleDelete(id: number) {
     if (!confirm("Delete this action?")) return;
     await deleteAction({ id });
-    await qc.invalidateQueries({ queryKey: getListActionsQueryKey() });
+    await refreshActions();
     toast({ title: "Action deleted" });
   }
 
-  const filtered = actions ?? [];
+  const actions = (actionRows ?? []).filter(a => canManage || (userId != null && a.assignedUserId === userId));
+  const filtered = actions.filter(a => filterStatus === "all" || a.status === filterStatus);
 
   const statusCounts = STATUS_OPTIONS.reduce((acc, s) => {
     acc[s] = actions?.filter((a: any) => a.status === s).length ?? 0;
@@ -175,7 +199,12 @@ export default function ActionsPage() {
           <CardContent className="p-4">
             <div className="w-full sm:w-80">
               <Label>Company context</Label>
-              <Select value={selectedCompanyId?.toString() ?? ""} onValueChange={(value) => setSelectedCompanyId(Number(value))}>
+              <Select value={selectedCompanyId?.toString() ?? ""} onValueChange={(value) => {
+                setSelectedCompanyId(Number(value));
+                setFilterAssignedUserId("all");
+                setFilterAssessmentId("all");
+                setFilterStatus("all");
+              }}>
                 <SelectTrigger>
                   <SelectValue placeholder="Select company to manage actions" />
                 </SelectTrigger>
@@ -241,7 +270,7 @@ export default function ActionsPage() {
             {statusConfig[s].label}
           </button>
         ))}
-        <Select value={filterAssignedUserId} onValueChange={setFilterAssignedUserId}>
+        {canManage && <Select value={filterAssignedUserId} onValueChange={setFilterAssignedUserId}>
           <SelectTrigger className="w-56 h-8 text-xs"><SelectValue placeholder="Filter assignee" /></SelectTrigger>
           <SelectContent>
             <SelectItem value="all">All assignees</SelectItem>
@@ -251,7 +280,7 @@ export default function ActionsPage() {
               </SelectItem>
             ))}
           </SelectContent>
-        </Select>
+        </Select>}
         <Select value={filterAssessmentId} onValueChange={setFilterAssessmentId}>
           <SelectTrigger className="w-56 h-8 text-xs"><SelectValue placeholder="Filter assessment" /></SelectTrigger>
           <SelectContent>
@@ -268,7 +297,8 @@ export default function ActionsPage() {
         <Card className="border-dashed border-card-border">
           <CardContent className="flex flex-col items-center py-12 gap-3">
             <Zap className="w-10 h-10 text-muted-foreground" />
-            <p className="text-muted-foreground text-sm">No actions {filterStatus !== "all" ? `with status "${statusConfig[filterStatus]?.label}"` : "yet"}</p>
+            <p className="text-muted-foreground text-sm">{filterStatus !== "all" || filterAssessmentId !== "all" || filterAssignedUserId !== "all"
+              ? "No actions match these filters" : canManage ? "No actions yet" : "No actions assigned to you"}</p>
           </CardContent>
         </Card>
       ) : (
@@ -280,7 +310,7 @@ export default function ActionsPage() {
             return (
               <Card key={action.id} className="border-card-border hover:shadow-sm transition-shadow">
                 <CardContent className="p-4">
-                  <div className="flex items-start gap-3">
+                  <div className="flex flex-col sm:flex-row items-start gap-3">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="font-semibold text-sm">{action.title}</h3>
@@ -292,7 +322,7 @@ export default function ActionsPage() {
                       {action.description && <p className="text-xs text-muted-foreground mt-1 line-clamp-2">{action.description}</p>}
                       <div className="flex gap-3 mt-2 text-xs text-muted-foreground flex-wrap">
                         {domain && <span className="px-1.5 py-0.5 rounded bg-muted">{domain.name}</span>}
-                        {action.assignedUserId && <span>Assigned to {users?.find((u: any) => u.id === action.assignedUserId)?.email ?? `User ${action.assignedUserId}`}</span>}
+                        {canManage && action.assignedUserId && <span>Assigned to {users?.find((u: any) => u.id === action.assignedUserId)?.email ?? `User ${action.assignedUserId}`}</span>}
                         {action.assessmentId && <span>Assessment #{action.assessmentId}</span>}
                         {action.dueDate && (
                           <span className="flex items-center gap-1">
@@ -301,6 +331,14 @@ export default function ActionsPage() {
                         )}
                       </div>
                     </div>
+                    {!canManage && (
+                      <Select value={action.status} disabled={updating} onValueChange={status => changeStatus(action.id, status)}>
+                        <SelectTrigger className="w-40" aria-label={`Update status for ${action.title}`}><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {STATUS_OPTIONS.map(s => <SelectItem key={s} value={s}>{statusConfig[s].label}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    )}
                     {canManage && (
                       <div className="flex gap-1 flex-shrink-0">
                         <Button variant="ghost" size="sm" onClick={() => openEdit(action)} className="h-8 w-8 p-0"><Pencil className="w-3.5 h-3.5" /></Button>

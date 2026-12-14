@@ -96,7 +96,7 @@ router.get("/companies/:id/users", requireAuth, async (req: any, res): Promise<v
   if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
 
   const currentUser = await getCurrentUser(req);
-  if (!currentUser || (currentUser.role !== "super_admin" && currentUser.companyId !== params.data.id)) {
+  if (!currentUser || currentUser.role === "company_user" || (currentUser.role !== "super_admin" && currentUser.companyId !== params.data.id)) {
     res.status(403).json({ error: "Forbidden" });
     return;
   }
@@ -113,14 +113,14 @@ router.get("/users/:id", requireAuth, async (req: any, res): Promise<void> => {
   const currentUser = await getCurrentUser(req);
   if (!currentUser) { res.status(401).json({ error: "Unauthorized" }); return; }
 
-  const [user] = await db.select().from(usersTable).where(eq(usersTable.id, params.data.id));
+  const [user] = await db.select().from(usersTable).where(and(
+    eq(usersTable.id, params.data.id),
+    currentUser.role === "super_admin" ? undefined :
+      currentUser.role === "company_admin" && currentUser.companyId != null
+        ? eq(usersTable.companyId, currentUser.companyId)
+        : eq(usersTable.id, currentUser.id),
+  ));
   if (!user) { res.status(404).json({ error: "User not found" }); return; }
-
-  // Can only view if super_admin, same company admin, or self
-  if (currentUser.role !== "super_admin" && currentUser.companyId !== user.companyId && currentUser.id !== user.id) {
-    res.status(403).json({ error: "Forbidden" });
-    return;
-  }
 
   res.json(GetUserResponse.parse(formatUser(user)));
 });

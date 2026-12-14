@@ -1,11 +1,12 @@
 import { Switch, Route, Router as WouterRouter, useLocation, Redirect } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ClerkProvider, SignIn, SignUp, useAuth, useUser } from "@clerk/react";
+import { ClerkProvider, SignIn, SignUp, useAuth, useUser, UserButton } from "@clerk/react";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
+import { RoleContext, useCurrentUser } from "@/hooks/useAuth";
 import { ThemeProvider } from "@/components/ThemeProvider";
-import { setBaseUrl, setAuthTokenGetter } from "@workspace/api-client-react";
+import { setBaseUrl, setAuthTokenGetter, useGetMyRole } from "@workspace/api-client-react";
 
 import NotFound from "@/pages/not-found";
 import Dashboard from "@/pages/Dashboard";
@@ -38,7 +39,7 @@ const clerkProxyUrl = (import.meta.env.VITE_CLERK_PROXY_URL as string) || undefi
 // Passing /api here would double-prefix every request → /api/api/…
 setBaseUrl(BASE || null);
 
-const queryClient = new QueryClient({
+const createClient = () => new QueryClient({
   defaultOptions: {
     queries: {
       retry: (failureCount, error: any) => {
@@ -56,13 +57,68 @@ function stripBase(path: string): string {
     : path;
 }
 
-function TokenSync() {
-  const { getToken } = useAuth();
-  useEffect(() => {
+// Separate clients keep late responses and mutation invalidations attached
+// to the session and membership that initiated them.
+function CacheBoundary({ children }: { children: ReactNode }) {
+  const [client] = useState(createClient);
+  useEffect(() => () => client.clear(), [client]);
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+function MembershipRoutes() {
+  const [path] = useLocation();
+  const { isSignedIn } = useAuth();
+  const role = useGetMyRole({
+    query: { enabled: !!isSignedIn, staleTime: 0, retry: false, refetchInterval: 30_000 } as any,
+    request: { cache: "no-store" },
+  });
+  const membership = role.isError ? undefined : role.data;
+  const onboarding = path === "/onboarding";
+  if (isSignedIn && !membership && !onboarding) {
+    if (role.isLoading) return null;
+    if ((role.error as { status?: number })?.status === 404) return <Redirect to="/onboarding" />;
+    return (
+      <div role="alert" className="flex items-center justify-center gap-3 min-h-screen">
+        Account unavailable. <button onClick={() => role.refetch()}>Retry</button>
+        <UserButton />
+      </div>
+    );
+  }
+
+  return (
+    <RoleContext.Provider value={membership}>
+      <CacheBoundary key={JSON.stringify([membership?.userId, membership?.role, membership?.companyId])}>
+        <AppRoutes />
+        <Toaster />
+      </CacheBoundary>
+    </RoleContext.Provider>
+  );
+}
+
+function SessionRoutes() {
+  const { getToken, userId, sessionId, isLoaded } = useAuth();
+  const [path] = useLocation();
+  const [historyVersion, setHistoryVersion] = useState(0);
+  useLayoutEffect(() => {
     setAuthTokenGetter(() => getToken());
     return () => setAuthTokenGetter(null);
   }, [getToken]);
-  return null;
+
+  useEffect(() => {
+    const reset = () => setHistoryVersion(value => value + 1);
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) reset(); };
+    window.addEventListener("popstate", reset);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("popstate", reset);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, []);
+
+  if (!isLoaded) return null;
+  // Leaving invitation acceptance must resolve the newly created membership.
+  const key = JSON.stringify([userId, sessionId, historyVersion, path === "/onboarding"]);
+  return <CacheBoundary key={key}><MembershipRoutes /></CacheBoundary>;
 }
 
 function SignInPage() {
@@ -84,6 +140,8 @@ function SignUpPage() {
 
 function ProtectedRoutes() {
   const { isSignedIn, isLoaded } = useUser();
+  const { isSuperAdmin, isCompanyAdmin } = useCurrentUser();
+  const canManage = isSuperAdmin || isCompanyAdmin;
 
   if (!isLoaded) {
     return (
@@ -109,9 +167,9 @@ function ProtectedRoutes() {
         <Route path="/assessments/:id/questions"><Redirect to="/assessment-questions" /></Route>
         <Route path="/assessments/:id" component={AssessmentDetailPage} />
         <Route path="/actions" component={ActionsPage} />
-        <Route path="/users" component={UsersPage} />
+        <Route path="/users">{canManage ? <UsersPage /> : <Redirect to="/" />}</Route>
         <Route path="/companies" component={CompaniesPage} />
-        <Route path="/reports" component={ReportsPage} />
+        <Route path="/reports">{canManage ? <ReportsPage /> : <Redirect to="/" />}</Route>
         <Route path="/analytics" component={AnalyticsPage} />
         <Route path="/programme" component={ProgrammePage} />
         <Route path="/audit-logs" component={AuditLogsPage} />
@@ -144,15 +202,11 @@ function ClerkProviderWithRoutes() {
       routerPush={(to) => setLocation(stripBase(to))}
       routerReplace={(to) => setLocation(stripBase(to), { replace: true })}
     >
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <TooltipProvider>
-            <TokenSync />
-            <AppRoutes />
-            <Toaster />
-          </TooltipProvider>
-        </ThemeProvider>
-      </QueryClientProvider>
+      <ThemeProvider>
+        <TooltipProvider>
+          <SessionRoutes />
+        </TooltipProvider>
+      </ThemeProvider>
     </ClerkProvider>
   );
 }

@@ -12,6 +12,7 @@ import {
   type QuestionDatabase,
 } from "@workspace/db";
 import { and, eq } from "drizzle-orm";
+import { cycleScope } from "./workScope";
 
 export class QuestionError extends Error {
   constructor(
@@ -57,16 +58,9 @@ export async function authorizeQuestions(
   if (user.role !== "super_admin" && user.companyId !== cycle.companyId)
     throw new QuestionError(403, "Forbidden");
   if (user.role === "company_user") {
-    const [assignment] = await store
-      .select()
-      .from(assessmentAssigneesTable)
-      .where(
-        and(
-          eq(assessmentAssigneesTable.assessmentId, cycle.id),
-          eq(assessmentAssigneesTable.userId, user.id),
-        ),
-      );
-    if (!assignment) throw new QuestionError(403, "Forbidden");
+    const [assigned] = await store.select({ id: assessmentCyclesTable.id }).from(assessmentCyclesTable)
+      .where(and(eq(assessmentCyclesTable.id, cycle.id), cycleScope(user)));
+    if (!assigned) throw new QuestionError(403, "Forbidden");
   }
   if (write) {
     const [company] = await store
