@@ -582,7 +582,6 @@ export const ListInvitationsResponseItem = zod.object({
   email: zod.string(),
   role: zod.enum(["super_admin", "company_admin", "company_user"]),
   companyId: zod.number().nullish(),
-  token: zod.string(),
   status: zod.enum(["pending", "accepted", "expired"]),
   createdAt: zod.string(),
   expiresAt: zod.string(),
@@ -590,19 +589,39 @@ export const ListInvitationsResponseItem = zod.object({
 export const ListInvitationsResponse = zod.array(ListInvitationsResponseItem);
 
 /**
- * @summary Invite a user or company
+ * @summary Create a seven-day invitation and return its token once
  */
 export const CreateInvitationBody = zod.object({
-  email: zod.string(),
+  email: zod.string().email(),
   role: zod.enum(["super_admin", "company_admin", "company_user"]),
   companyId: zod.number().nullish(),
 });
 
 /**
- * @summary Accept an invitation by token
+ * @summary Cancel a pending invitation
  */
+
+export const CancelInvitationParams = zod.object({
+  id: zod.coerce.number().min(1),
+});
+
+export const CancelInvitationResponse = zod.object({
+  id: zod.number(),
+  email: zod.string(),
+  role: zod.enum(["super_admin", "company_admin", "company_user"]),
+  companyId: zod.number().nullish(),
+  status: zod.enum(["pending", "accepted", "expired"]),
+  createdAt: zod.string(),
+  expiresAt: zod.string(),
+});
+
+/**
+ * @summary Join with a single-use token as its verified recipient
+ */
+export const acceptInvitationBodyTokenRegExp = new RegExp("^[a-f0-9]{64}$");
+
 export const AcceptInvitationBody = zod.object({
-  token: zod.string(),
+  token: zod.string().regex(acceptInvitationBodyTokenRegExp),
 });
 
 export const AcceptInvitationResponse = zod.object({

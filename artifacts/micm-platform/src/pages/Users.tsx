@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { useCurrentUser } from "@/hooks/useAuth";
 import { useSelectedCompany } from "@/hooks/useSelectedCompany";
+import { invitationLink } from "@/lib/invitationFlow";
+import { getListInvitationsQueryKey, useCancelInvitation } from "@workspace/api-client-react";
 import { useListUsers, useUpdateUser, useTriggerUserPasswordReset, useCreateInvitation, useListInvitations, useListCompanies } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -34,7 +36,7 @@ export default function UsersPage() {
   const [editUser, setEditUser] = useState<any>(null);
   const [editForm, setEditForm] = useState({ firstName: "", lastName: "", role: "company_user", companyId: "" });
   const [showInactive, setShowInactive] = useState(false);
-  const [copied, setCopied] = useState<number | null>(null);
+  const [copied, setCopied] = useState(false);
   const canManage = isCompanyAdmin || isSuperAdmin;
 
   const userParams = isSuperAdmin
@@ -55,7 +57,11 @@ export default function UsersPage() {
     { query: { enabled: canManage } as any }
   );
   const { data: companies } = useListCompanies({ isActive: true }, { query: { enabled: isSuperAdmin } as any });
-  const { mutateAsync: createInvitation, isPending } = useCreateInvitation();
+  const { mutateAsync: createInvitation, isPending, data: created, reset: forgetLink } = useCreateInvitation({
+    mutation: { gcTime: 0, retry: false },
+  });
+  const { mutateAsync: cancelInvitation, isPending: cancelling } = useCancelInvitation();
+  const refreshInvitations = () => qc.invalidateQueries({ queryKey: getListInvitationsQueryKey() });
   const isInvitingSuperAdmin = inviteForm.role === "super_admin";
   const isInviteDisabled = !inviteForm.email
     || isPending
@@ -75,20 +81,40 @@ export default function UsersPage() {
             : inviteForm.companyId ? Number(inviteForm.companyId) : targetCompanyId ?? companyId ?? undefined,
         },
       });
-      qc.invalidateQueries();
-      toast({ title: "Invitation sent", description: `Invitation created for ${inviteForm.email}` });
-      setInviteOpen(false);
+      void refreshInvitations();
       setInviteForm({ email: "", role: "company_user", companyId: "" });
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
     }
   }
 
-  function copyToken(token: string, id: number) {
-    const base = window.location.origin + (import.meta.env.BASE_URL ?? "/");
-    navigator.clipboard.writeText(`${base}onboarding?token=${token}`);
-    setCopied(id);
-    setTimeout(() => setCopied(null), 2000);
+  function closeInvite() {
+    if (isPending) return;
+    forgetLink();
+    setCopied(false);
+    setInviteOpen(false);
+  }
+
+  async function copyLink() {
+    if (!created) return;
+    try {
+      const base = (import.meta.env.BASE_URL ?? "/").replace(/\/$/, "");
+      await navigator.clipboard.writeText(invitationLink(base, created.token));
+      setCopied(true);
+    } catch {
+      toast({ title: "Clipboard unavailable", description: "Allow clipboard access and retry.", variant: "destructive" });
+    }
+  }
+
+  async function handleCancel(id: number) {
+    try {
+      await cancelInvitation({ id });
+      toast({ title: "Invitation cancelled" });
+    } catch {
+      toast({ title: "Unable to cancel invitation", variant: "destructive" });
+    } finally {
+      void refreshInvitations();
+    }
   }
 
   function openEditUser(user: any) {
@@ -240,17 +266,17 @@ export default function UsersPage() {
       </Card>
 
       {/* Pending invitations */}
-      {invitations && invitations.length > 0 && (
+      {canManage && invitations && invitations.length > 0 && (
         <Card className="border-card-border">
           <CardHeader className="pb-2">
-            <CardTitle className="text-base flex items-center gap-2"><Mail className="w-4 h-4" />Pending Invitations ({invitations.filter((i: any) => i.status === "pending").length})</CardTitle>
+            <CardTitle className="text-base flex items-center gap-2"><Mail className="w-4 h-4" />Pending Invitations ({invitations.length})</CardTitle>
           </CardHeader>
           <CardContent className="p-0">
             <div className="divide-y divide-border">
-              {invitations.filter((i: any) => i.status === "pending").map((inv: any) => (
-                <div key={inv.id} className="flex items-center justify-between px-5 py-3">
-                  <div>
-                    <p className="text-sm font-medium">{inv.email}</p>
+              {invitations.map(inv => (
+                <div key={inv.id} className="flex items-center justify-between gap-3 px-5 py-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium break-words">{inv.email}</p>
                     <p className="text-xs text-muted-foreground">
                       Expires {format(new Date(inv.expiresAt), "d MMM yyyy")} · {roleLabel[inv.role] ?? inv.role}
                     </p>
@@ -258,10 +284,11 @@ export default function UsersPage() {
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => copyToken(inv.token, inv.id)}
+                    onClick={() => handleCancel(inv.id)}
+                    disabled={cancelling}
                     className="gap-1.5 text-xs h-7"
                   >
-                    {copied === inv.id ? <><Check className="w-3 h-3" />Copied</> : <><Copy className="w-3 h-3" />Copy Link</>}
+                    Cancel
                   </Button>
                 </div>
               ))}
@@ -271,7 +298,19 @@ export default function UsersPage() {
       )}
 
       {/* Invite dialog */}
-      <Dialog open={inviteOpen} onOpenChange={setInviteOpen}>
+      <Dialog open={inviteOpen && canManage} onOpenChange={open => { if (!open) closeInvite(); }}>
+        {created ? (
+          <DialogContent>
+            <DialogHeader><DialogTitle>Invitation created</DialogTitle></DialogHeader>
+            <p className="text-sm break-words">Share the link securely with {created.email}. Once closed, a lost link must be cancelled and recreated.</p>
+            <DialogFooter>
+              <Button variant="outline" onClick={closeInvite}>Done</Button>
+              <Button onClick={copyLink} className="gap-2">
+                {copied ? <><Check className="w-4 h-4" />Copied</> : <><Copy className="w-4 h-4" />Copy link</>}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        ) : (
         <DialogContent>
           <DialogHeader><DialogTitle>Invite Team Member</DialogTitle></DialogHeader>
           <div className="space-y-3">
@@ -315,10 +354,11 @@ export default function UsersPage() {
             )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setInviteOpen(false)}>Cancel</Button>
-            <Button onClick={handleInvite} disabled={isInviteDisabled}>{isPending ? "Sending..." : "Send Invitation"}</Button>
+            <Button variant="outline" onClick={closeInvite} disabled={isPending}>Cancel</Button>
+            <Button onClick={handleInvite} disabled={isInviteDisabled}>{isPending ? "Creating..." : "Create invitation"}</Button>
           </DialogFooter>
         </DialogContent>
+        )}
       </Dialog>
 
       <Dialog open={!!editUser} onOpenChange={(open) => !open && setEditUser(null)}>

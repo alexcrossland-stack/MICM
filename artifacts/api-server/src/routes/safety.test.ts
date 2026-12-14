@@ -8,6 +8,8 @@ type Row = Record<string, any>;
 type TableRef = { __name: string; [key: string]: any };
 type ColumnRef = { table: string; name: string };
 type Predicate =
+  | { kind: "email"; column: ColumnRef; value: string }
+  | { kind: "unexpired"; column: ColumnRef }
   | { kind: "eq"; column: ColumnRef; value: any }
   | { kind: "and"; predicates: Predicate[] }
   | { kind: "or"; predicates: Predicate[] }
@@ -284,6 +286,8 @@ const mock = vi.hoisted(() => {
 
   function matches(row: Row, predicate?: Predicate): boolean {
     if (!predicate) return true;
+    if (predicate.kind === "email") return row[predicate.column.name].trim().toLowerCase() === predicate.value;
+    if (predicate.kind === "unexpired") return row[predicate.column.name] > new Date();
     if (predicate.kind === "eq") return row[predicate.column.name] === predicate.value;
     if (predicate.kind === "and") return predicate.predicates.every((item) => matches(row, item));
     if (predicate.kind === "or") return predicate.predicates.some((item) => matches(row, item));
@@ -356,6 +360,7 @@ const mock = vi.hoisted(() => {
   }
 
   class InsertBuilder {
+    onConflictDoNothing() { return this; }
     private input: Row | Row[] = {};
     private insertedRows: Row[] | undefined;
 
@@ -456,6 +461,7 @@ const mock = vi.hoisted(() => {
   }
 
   const db = {
+    execute: vi.fn(),
     async transaction<T>(callback: (tx: any) => Promise<T>): Promise<T> {
       const before = structuredClone(state.rows);
       try { return await callback(db); } catch (error) { state.rows = before; throw error; }
@@ -481,6 +487,8 @@ const mock = vi.hoisted(() => {
   const count = () => ({ kind: "count" });
   const sql = (strings: TemplateStringsArray, ...values: any[]) => {
     const text = String.raw({ raw: strings }, ...values.map((value) => value?.name ?? ""));
+    if (text.includes("lower(btrim")) return { kind: "email", column: values[0], value: values[1] };
+    if (text.includes("clock_timestamp()")) return { kind: "unexpired", column: values[0] };
     if (text.includes("!=")) return { kind: "notEq", column: values[0], value: "completed" };
     if (text.includes("desc")) return { kind: "orderDesc", column: values[0] };
     return { kind: "raw", text };
@@ -492,7 +500,9 @@ const mock = vi.hoisted(() => {
   return { state, reset, tables: { ...tables, assessmentQuestionsTable }, db, pool, eq, and, inArray, count, sql, clerkInvitationCreate };
 });
 
+const getUser = vi.hoisted(() => vi.fn());
 vi.mock("@clerk/express", () => ({
+  clerkClient: { users: { getUser } },
   clerkMiddleware: () => (_req: any, _res: any, next: () => void) => next(),
   getAuth: () => ({ userId: mock.state.authUserId }),
   createClerkClient: () => ({
@@ -787,6 +797,116 @@ describe("saved assessment questions", () => {
 afterEach(() => {
   delete process.env.CLERK_SECRET_KEY;
   delete process.env.PUBLIC_APP_URL;
+});
+
+describe("invitation management", () => {
+  beforeEach(() => {
+    mock.reset();
+    getUser.mockReset().mockImplementation(async (id) => ({
+      id, emailAddresses: [{ emailAddress: " NEW@example.test ", verification: { status: "verified" } }],
+    }));
+  });
+  const path = "/api/invitations";
+  const recipient = { email: "new@example.test", role: "company_user", companyId: 1 };
+  async function issue() {
+    signInAs("clerk-admin-a");
+    const { body } = await request(app).post(path).send(recipient).expect(201);
+    signInAs("new-identity");
+    return body.token as string;
+  }
+  const accept = (token: string) => request(app).post(path + "/accept").send({ token, email: recipient.email });
+
+  it("requires a verified address on the authenticated identity, not the request", async () => {
+    const token = await issue();
+    for (const [emailAddress, status] of [["new+other@example.test", "verified"], [recipient.email, "unverified"]]) {
+      getUser.mockResolvedValueOnce({ id: "new-identity", emailAddresses: [{ emailAddress, verification: { status } }] });
+      await accept(token).expect(403);
+    }
+    getUser.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("unavailable"));
+    await accept(token).expect(503);
+    await accept(token).expect(503);
+    expect(mock.state.rows.invitations[0].status).toBe("pending");
+    const joined = await accept(token).expect(200);
+    expect(joined.body).toMatchObject({ ...recipient, clerkUserId: "new-identity" });
+    await accept(token).expect(409);
+  });
+
+  it("never transfers, reactivates or duplicates a membership", async () => {
+    const token = await issue();
+    signInAs(mock.state.rows.users[4].clerkUserId);
+    await accept(token).expect(409);
+    const user = mock.state.rows.users[4];
+    expect(user.companyId).toBe(2);
+    user.isActive = false;
+    await accept(token).expect(403);
+    signInAs("new-identity");
+    user.email = " New@example.test ";
+    await accept(token).expect(409);
+    expect(mock.state.rows.invitations[0].status).toBe("pending");
+    expect(mock.state.rows.users[4].isActive).toBe(false);
+  });
+
+  it("rejects legacy links, expiry, revoked issuers and archived destinations", async () => {
+    const token = await issue();
+    const inv = mock.state.rows.invitations[0];
+    const { token: digest, expiresAt } = inv;
+    inv.token = token;
+    await accept(token).expect(404);
+    inv.token = digest;
+    inv.expiresAt = new Date(0);
+    await accept(token).expect(409);
+    mock.state.rows.invitations[0].expiresAt = expiresAt;
+    mock.state.rows.users[1].role = "company_user";
+    await accept(token).expect(403);
+    mock.state.rows.users[1].role = "company_admin";
+    mock.state.rows.companies[0].isActive = false;
+    await accept(token).expect(409);
+    signInAs("clerk-super");
+    await request(app).post(path).send({ ...recipient, email: "other@example.test" }).expect(409);
+    expect(mock.state.rows.invitations[0].status).toBe("pending");
+  });
+
+  it("refuses duplicate pending recipients and cancelled invitations", async () => {
+    const token = await issue();
+    signInAs("clerk-super");
+    await request(app).post(path).send({ ...recipient, email: " NEW@example.test " }).expect(409);
+    const { id } = mock.state.rows.invitations[0];
+    await request(app).post(`${path}/${id}/cancel`).expect(200);
+    signInAs("new-identity");
+    await accept(token).expect(409);
+    expect(mock.state.rows.auditLogs.map(row => row.eventType)).toEqual(["invitation.created", "invitation.cancelled"]);
+  });
+
+  it("never exposes a token in lists or to a different tenant", async () => {
+    const { body } = await request(app).post(path).send(recipient).expect("Cache-Control", "no-store").expect(201);
+    expect(body.token).toMatch(/^[a-f0-9]{64}$/);
+    expect(Math.abs(Date.parse(body.expiresAt) - Date.now() - 7 * 86400000)).toBeLessThan(5000);
+    expect(mock.state.rows.invitations[0].token).not.toEqual(body.token);
+    const globalList = await request(app).get(path).expect(200);
+    expect(globalList.body[0]).not.toHaveProperty("token");
+    expect(JSON.stringify(mock.state.rows.auditLogs)).not.toContain(body.token);
+    signInAs("clerk-admin-a");
+    const list = await request(app).get(path).expect(200);
+    expect(list.body).toEqual([expect.objectContaining(recipient)]);
+    expect(list.body[0]).not.toHaveProperty("token");
+    signInAs("clerk-admin-b");
+    await request(app).get(path).expect(200, []);
+    await request(app).post(`${path}/${body.id}/cancel`).expect(404);
+    signInAs("clerk-admin-a");
+    await request(app).post(`${path}/${body.id}/cancel`).expect(200);
+    await request(app).get(path).expect(200, []);
+  });
+
+  it("denies management without an active administrator", async () => {
+    for (const id of ["clerk-user-a", "unmapped"]) {
+      signInAs(id);
+      await request(app).get(path).expect(403);
+      await request(app).post(path).send(recipient).expect(403);
+      await request(app).post(path + "/1/cancel").expect(403);
+    }
+    signInAs("");
+    await request(app).post(path + "/accept").expect(401);
+  });
 });
 
 describe("health checks", () => {
