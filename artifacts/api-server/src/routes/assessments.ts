@@ -20,7 +20,8 @@ import { cycleScope, visibleAssignments, scoreScope, participantIds } from "../l
 import { listVisibleNotes } from "../lib/criterionNotes";
 import { requireAuth } from "./auth";
 import { recordAuditEvent } from "../lib/audit";
-import { authorizeQuestions, checkQuestionsVersion, hasQuestionResponses, QuestionError, questionRoute, questionSetPayload } from "../lib/assessmentQuestions";
+import { aggregateDomains } from "../lib/completedAssessment";
+import { authorizeQuestions, checkQuestionsVersion, hasQuestionResponses, QuestionError, questionRoute, questionScoreContext, questionSetPayload } from "../lib/assessmentQuestions";
 
 const router: IRouter = Router();
 
@@ -335,35 +336,26 @@ router.get("/assessments/:id/results", requireAuth, questionRoute(async (req: an
   await authorizeQuestions(db, cycle, currentUser);
   const assignees = await visibleAssignments(cycle, currentUser);
   const allDomains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
-  const allCriteria = (await loadAssessmentQuestions(db, cycle.id)).filter(q => q.isIncluded);
-  const allCategories = questionTree(allCriteria).flatMap(d => d.categories);
+  const { questions, domainByQuestionId } = await questionScoreContext(cycle.id);
   const allScores = await db.select({
     userId: scoresTable.userId, assessmentQuestionId: scoresTable.assessmentQuestionId, score: scoresTable.score,
   }).from(scoresTable).where(scoreScope(cycle));
-
-  const criterionToDomain: Record<number, { domainId: number; domainName: string }> = {};
-  const categoryMap: Record<number, number> = {};
-  for (const cat of allCategories) categoryMap[cat.id] = cat.domainId;
-  for (const crit of allCriteria) {
-    const domainId = categoryMap[crit.categoryId];
-    const domain = allDomains.find(d => d.id === domainId);
-    if (domain) criterionToDomain[crit.id] = { domainId: domain.id, domainName: domain.name };
-  }
 
   const userIds = [...new Set(assignees.map((a: any) => a.userId))];
   const usersInAssessment = userIds.length > 0
     ? await db.select().from(usersTable).where(inArray(usersTable.id, userIds))
     : [];
   function domainsForUser(userId: number) {
-    const userScoreList = allScores.filter(s => s.userId === userId);
     const domainScoreMap: Record<number, number[]> = {};
-    for (const s of userScoreList) {
-      const info = criterionToDomain[s.assessmentQuestionId];
-      if (info) {
-        if (!domainScoreMap[info.domainId]) domainScoreMap[info.domainId] = [];
-        domainScoreMap[info.domainId].push(s.score);
-      }
+    for (const answer of allScores) {
+      if (answer.userId !== userId) continue;
+      const domainId = domainByQuestionId[answer.assessmentQuestionId];
+      if (domainId != null) (domainScoreMap[domainId] ??= []).push(answer.score);
     }
+    return domainAverages(domainScoreMap);
+  }
+
+  function domainAverages(domainScoreMap: Record<number, number[]>) {
     const domainScores = allDomains.map(d => {
       const scores = domainScoreMap[d.id];
       const avg = scores && scores.length > 0 ? scores.reduce((a: number, b: number) => a + b, 0) / scores.length : null;
@@ -391,33 +383,27 @@ router.get("/assessments/:id/results", requireAuth, questionRoute(async (req: an
     };
   });
 
-  // Aggregate across all users
-  const aggregateMap: Record<number, number[]> = {};
-  for (const userId of new Set(allScores.map(score => score.userId))) {
-    for (const ds of domainsForUser(userId)) {
-      if (ds.score != null) {
-        if (!aggregateMap[ds.domainId]) aggregateMap[ds.domainId] = [];
-        aggregateMap[ds.domainId].push(ds.score);
+  // Partial submissions retain equal respondent weight even with different answer counts.
+  function provisionalScores() {
+    const byDomain: Record<number, number[]> = {};
+    for (const userId of new Set(allScores.map(score => score.userId))) {
+      for (const { domainId, score } of domainsForUser(userId)) {
+        if (score != null) (byDomain[domainId] ??= []).push(score);
       }
     }
+    return domainAverages(byDomain);
   }
-  const aggregateScores = allDomains.map(d => {
-    const scores = aggregateMap[d.id];
-    const avg = scores && scores.length > 0 ? scores.reduce((a: number, b: number) => a + b, 0) / scores.length : null;
-    return {
-      domainId: d.id,
-      domainName: d.name,
-      score: avg != null ? Math.round(avg * 100) / 100 : null,
-      band: avg != null ? (avg <= 1 ? "Critical" : avg <= 2 ? "Weak" : avg <= 3 ? "Developing" : "Strong") : null,
-    };
-  });
+
+  const aggregateScores = cycle.status === "completed"
+    ? aggregateDomains(allDomains, domainByQuestionId, allScores)
+    : provisionalScores();
 
   res.json(GetAssessmentResultsResponse.parse({
     assessmentId: cycle.id,
     assessmentName: cycle.name,
     userScores,
     aggregateScores,
-    criterionNotes: await listVisibleNotes(cycle.companyId, [cycle.id], currentUser, allCriteria),
+    criterionNotes: await listVisibleNotes(cycle.companyId, [cycle.id], currentUser, questions),
     questionSet: await questionSetPayload(db, cycle),
   }));
 }));

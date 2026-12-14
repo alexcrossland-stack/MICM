@@ -1430,6 +1430,40 @@ describe("assigned work scope", () => {
     });
   });
 
+  it("rounds completed results once across all six snapshot answers without revealing the global scorer", async () => {
+    const { assessmentQuestions, scores } = mock.state.rows;
+    // Only this snapshot places the third criterion in Strategy, not the live catalogue.
+    const first = assessmentQuestions.find(q => q.id === 1031)!;
+    Object.assign(assessmentQuestions.find(q => q.id === 1033)!, {
+      domainId: first.domainId, domainName: first.domainName, domainOrder: first.domainOrder,
+      categoryId: first.categoryId, categoryName: first.categoryName, categoryOrder: first.categoryOrder,
+    });
+    for (const [userId, values] of [[3, [0, 0, 2]], [1, [0, 0, 3]]] as const) {
+      values.forEach((value, i) => {
+        scores.find(s => s.userId === userId && s.assessmentQuestionId === 1031 + i)!.score = value;
+      });
+    }
+
+    const results = await read("assessments/103/results");
+    expect(results.aggregateScores.map((d: Row) => d.score)).toEqual([0.83, null]);
+    expect(results.userScores.map((u: Row) => u.userId)).toEqual([3]);
+    expect(results.userScores[0].domainScores[0].score).toBe(0.67);
+    expect((await read("scores/radar?assessmentId=103")).series[0].scores).toEqual([0.83, null]);
+    signInAs("clerk-admin-a");
+    expect((await read("reports/company/1")).latestResults.aggregateScores).toEqual(results.aggregateScores);
+  });
+
+  it("keeps equal respondent weighting for partial active results", async () => {
+    const { assessmentAssignees, scores } = mock.state.rows;
+    assessmentAssignees.push({ ...assessmentAssignees[0], id: 50, userId: 1 });
+    for (const [userId, assessmentQuestionId, score] of [[3, 1021, 0], [3, 1022, 0], [1, 1021, 4]]) {
+      scores.push({ ...scores[0], id: 10000 + scores.length, assessmentId: 102, userId, assessmentQuestionId, score });
+    }
+    const results = await read("assessments/102/results");
+    expect(results.aggregateScores.map((d: Row) => d.score)).toEqual([2, null]);
+    expect(results.userScores.map((u: Row) => u.userId)).toEqual([3]);
+  });
+
   it("uses only authorised contributors across reports, exports and programme benchmarks", async () => {
     const { criterionNotes } = mock.state.rows;
     criterionNotes.push({ ...criterionNotes[0], id: 4, authorUserId: 1, note: "Global evidence" });
