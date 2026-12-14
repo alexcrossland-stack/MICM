@@ -1,5 +1,8 @@
 import { Router, type IRouter } from "express";
-import { actionsTable, assessmentAssigneesTable, assessmentCyclesTable, companiesTable, db, usersTable, type User } from "@workspace/db";
+import {
+  actionsTable, assessmentAssigneesTable, assessmentCyclesTable, companiesTable,
+  criterionNotesTable, db, scoresTable, usersTable, type User,
+} from "@workspace/db";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { normalizeEmail, validDestination } from "../lib/invitationPolicy";
 import {
@@ -44,20 +47,26 @@ function sameMembership(before: User, current: User | undefined): current is Use
     current.isActive === before.isActive && current.email === before.email;
 }
 
-async function hasOutstandingWork(tx: MembershipTx, userId: number) {
+async function transferBlockReason(tx: MembershipTx, userId: number) {
+  // Results depend on current membership. Check authorship even without an assignment.
+  const [score] = await tx.select({ id: scoresTable.id }).from(scoresTable)
+    .where(eq(scoresTable.userId, userId)).limit(1);
+  const [note] = await tx.select({ id: criterionNotesTable.id }).from(criterionNotesTable)
+    .where(eq(criterionNotesTable.authorUserId, userId)).limit(1);
+  const [assignment] = await tx.select({ id: assessmentAssigneesTable.id }).from(assessmentAssigneesTable)
+    .where(and(
+      eq(assessmentAssigneesTable.userId, userId),
+      inArray(assessmentAssigneesTable.assessmentId, tx.select({ id: assessmentCyclesTable.id })
+        .from(assessmentCyclesTable).where(inArray(assessmentCyclesTable.status, ["draft", "active"]))),
+    )).limit(1);
+  if (score || note || assignment) {
+    return "This account has an open assessment assignment, scores or authored notes. Retain the account and its history. Use a separate membership for the new role or company.";
+  }
+
   const [action] = await tx.select({ id: actionsTable.id }).from(actionsTable).where(and(
     eq(actionsTable.assignedUserId, userId), sql`${actionsTable.status} != 'completed'`,
   )).limit(1);
-  if (action) return true;
-
-  const assignments = await tx.select().from(assessmentAssigneesTable)
-    .where(eq(assessmentAssigneesTable.userId, userId));
-  const unfinished = assignments.filter(row => !row.completedAt).map(row => row.assessmentId);
-  if (!unfinished.length) return false;
-  const [cycle] = await tx.select({ id: assessmentCyclesTable.id }).from(assessmentCyclesTable).where(and(
-    inArray(assessmentCyclesTable.id, unfinished), sql`${assessmentCyclesTable.status} != 'completed'`,
-  )).limit(1);
-  return Boolean(cycle);
+  return action ? "Complete or hand over outstanding actions before moving this account" : null;
 }
 
 async function uniqueMapping(tx: MembershipTx, email: string) {
@@ -203,8 +212,9 @@ router.patch("/users/:id", requireAuth, async (req: any, res): Promise<void> => 
         return { status: 409, error: "Cannot remove the final active Super Admin" };
       }
     }
-    if (target.companyId !== companyId && await hasOutstandingWork(tx, target.id)) {
-      return { status: 409, error: "Complete or hand over outstanding assessments and actions before moving this account" };
+    if (target.companyId !== companyId) {
+      const error = await transferBlockReason(tx, target.id);
+      if (error) return { status: 409, error };
     }
 
     const [user] = await tx.update(usersTable).set({
