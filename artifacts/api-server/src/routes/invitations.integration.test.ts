@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import request from "supertest";
+import { listenForTests } from "./testServer";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const url = process.env.MICM_QUESTION_TEST_DATABASE_URL;
@@ -16,7 +17,7 @@ vi.mock("@clerk/express", () => ({
 
 describe.skipIf(!url)("invitation transactions (disposable PostgreSQL)", () => {
   let pool: typeof import("@workspace/db").pool;
-  let app: typeof import("../app").default;
+  let app: Awaited<ReturnType<typeof listenForTests>>;
 
   beforeAll(async () => {
     const target = new URL(url!);
@@ -39,10 +40,11 @@ describe.skipIf(!url)("invitation transactions (disposable PostgreSQL)", () => {
       INSERT INTO users(clerk_user_id,email,role,company_id)
         VALUES ('issuer','issuer@example.test','company_admin',1);
     `);
-    app = (await import("../app")).default;
+    app = await listenForTests((await import("../app")).default);
   });
   afterAll(async () => {
     try {
+      await app?.[Symbol.asyncDispose]();
       await pool?.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
     } finally {
       await pool?.end();
