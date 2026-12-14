@@ -405,6 +405,7 @@ vi.mock("@workspace/api-client-react", () => {
     }),
     useGetCompany: () => result(companies[0]),
     useGetCompanyReport: vi.fn(() => result(companyReport)),
+    useGetActionsSummary: () => result({ companyId: 1, total: 8, notStarted: 0, inProgress: 1, onHold: 7, completed: 0 }),
     useListUsers: vi.fn(() => result([{ id: 2, email: "admin@acme.test", role: "company_admin", isActive: true }])),
     useListActions: vi.fn(() => result(companyReport.actions)),
     useCreateAction: () => result(undefined),
@@ -646,6 +647,7 @@ describe("frontend smoke coverage", () => {
     expect(adminReports).toContain("Company info");
     expect(adminReports).toContain("Production under-utilisation");
     expect(adminReports).toContain("Evidence Notes");
+    expect(adminReports).toMatch(/>7<\/p><p[^>]*>On Hold</);
 
     setRole("company_user", 3);
     const userReports = render(React.createElement(ReportsPage));

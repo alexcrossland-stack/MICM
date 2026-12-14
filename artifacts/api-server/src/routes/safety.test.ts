@@ -2,7 +2,7 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../app";
 import { sanitizeAuditMetadata } from "../lib/audit";
-import { composeCompanyReport } from "../lib/reportComposition";
+import { companyActionTotals, composeCompanyReport } from "../lib/reportComposition";
 
 type Row = Record<string, any>;
 type TableRef = { __name: string; [key: string]: any };
@@ -1992,7 +1992,7 @@ describe("criterion evidence notes", () => {
     expect(reportResponse.status).toBe(200);
     expect(reportResponse.body.criterionNotes).toHaveLength(1);
 
-    const composition = composeCompanyReport(reportResponse.body, "operational_detail", "company_admin");
+    const composition = composeCompanyReport(reportResponse.body, "operational_detail", "company_admin", companyActionTotals(reportResponse.body.actions));
     expect(composition.coverSummary.evidenceNotes).toBe(1);
     expect(composition.executiveSummary.bullets).toContain("1 criterion evidence note is available for review context.");
   });
@@ -2094,6 +2094,12 @@ describe("dashboard, report, and analytics smoke coverage", () => {
   it.each(["board_ready", "executive_summary", "operational_detail"])("renders the selected result in every %s export", async template => {
     seedReportingCycles();
     signInAs("clerk-admin-a");
+    // Only a previous cycle has outstanding work. Another tenant also has an open action.
+    for (const action of mock.state.rows.actions.filter(a => a.companyId === 1)) {
+      action.status = action.assessmentId === 101 ? "on_hold" : "completed";
+    }
+    const report = (await request(app).get("/api/reports/company/1").expect(200)).body;
+    expect(report.actions).toMatchObject([{ assessmentId: 103, status: "completed" }]);
     for (const format of ["csv", "pdf", "xlsx"]) {
       const response = await request(app).get("/api/reports/company/1/export").query({ template, format })
         .buffer(true).parse((res, callback) => {
@@ -2106,6 +2112,14 @@ describe("dashboard, report, and analytics smoke coverage", () => {
       expect(output).toContain(completion);
       expect(output).toContain("0-4");
       expect(output).not.toMatch(/Other cycle|Renamed history|Historical wording|Super Admin benchmarking context/);
+      if (format === "csv") expect(output).toContain("action_summary,1,Acme Precision,,Open actions,");
+      expect(output).toContain("1 open action");
+      if (format === "pdf" && template !== "executive_summary") {
+        expect(output).toContain("3 total actions");
+        expect(output).toContain("on hold: 1");
+        expect(output).toContain("All open actions are linked to other assessments.");
+      }
+      if (format === "xlsx") expect(output).toMatch(/Open actions<\/t>.*?<v>1<\/v>/);
       if (format === "csv") expect(output).toContain("103,A Complete," + completion + ",1,Strategy,2,Weak,2");
       if (format === "pdf") expect(output).toContain("2.00 / 4");
       if (format === "xlsx") expect(output).toMatch(/Strategy<\/t>.*?<v>2<\/v>/);
@@ -2264,7 +2278,7 @@ describe("dashboard, report, and analytics smoke coverage", () => {
     const reportResponse = await request(app).get("/api/reports/company/1");
     expect(reportResponse.status).toBe(200);
 
-    const composition = composeCompanyReport(reportResponse.body, "board_ready", "super_admin");
+    const composition = composeCompanyReport(reportResponse.body, "board_ready", "super_admin", companyActionTotals(reportResponse.body.actions));
     expect(composition.templateLabel).toBe("Board-ready report");
     expect(composition.coverSummary.companyName).toBe("Acme Precision");
     expect(composition.executiveSummary.bullets.length).toBeGreaterThan(0);
