@@ -1556,9 +1556,17 @@ describe("assessment lifecycle", () => {
     await request(app).post("/api/scores").send({ assessmentId: 102, scores: [{ criterionId: 1, score: 0 }] }).expect(200);
     signInAs(actor);
     const saved = await request(app).post("/api/assessments/102/assign").send({ userIds }).expect(200);
-    expect(saved.body.assignedUserIds.sort()).toEqual([1, 2, 3]);
+    expect(saved.body.assignedUserIds.sort()).toEqual(userIds);
     const blocked = await request(app).patch("/api/assessments/102").send({ status: "completed" }).expect(400);
-    const missing = blocked.body.missingSections.filter((section: Row) => section.userId === 1);
+    const visibleId = actor === "clerk-super" ? 1 : null;
+    const missing = blocked.body.missingSections.filter((section: Row) => section.userId === visibleId);
+    if (actor === "clerk-admin-a") {
+      expect(missing.map((section: Row) => section.userName)).toEqual(["Other participant", "Other participant"]);
+      expect(blocked.body.missingSections.map((section: Row) => section.userId)).not.toContain(1);
+    }
+    signInAs("clerk-super");
+    const retained = await request(app).get("/api/assessments/102").expect(200);
+    expect(retained.body.assignedUserIds.sort()).toEqual([1, 2, 3]);
     expect(missing.flatMap((section: Row) => section.missingCriteria)).toEqual(["Strategy criterion 2", "Operations criterion 1"]);
   });
 
