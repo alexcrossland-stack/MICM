@@ -59,7 +59,7 @@ router.get("/users/me/role", requireAuth, async (req: any, res): Promise<void> =
     .where(eq(usersTable.clerkUserId, req.clerkUserId));
 
   if (!user) {
-    // Auto-create user if not in DB (first login)
+    // A Clerk sign-in (including recovery) never creates or relinks membership.
     res.status(404).json({ error: "User not found. Please complete onboarding." });
     return;
   }

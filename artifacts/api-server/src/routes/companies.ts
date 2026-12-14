@@ -416,8 +416,12 @@ router.post("/companies/:id/cleanup", requireAuth, async (req: any, res): Promis
 
   let usersDeactivated = 0;
   for (const user of summary.activeCompanyUsers) {
-    await db.update(usersTable).set({ isActive: false }).where(eq(usersTable.id, user.id));
-    usersDeactivated += 1;
+    // The summary can predate a promotion or transfer. Recheck scope at write time.
+    const changed = await db.update(usersTable).set({ isActive: false }).where(and(
+      eq(usersTable.id, user.id), eq(usersTable.companyId, company.id), eq(usersTable.isActive, true),
+      inArray(usersTable.role, ["company_admin", "company_user"]),
+    )).returning({ id: usersTable.id });
+    usersDeactivated += changed.length;
   }
 
   let invitationsExpired = 0;

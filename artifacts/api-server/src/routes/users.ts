@@ -1,8 +1,10 @@
 import { Router, type IRouter } from "express";
-import { createClerkClient } from "@clerk/express";
-import { db } from "@workspace/db";
-import { companiesTable, usersTable } from "@workspace/db";
-import { and, count, eq } from "drizzle-orm";
+import {
+  actionsTable, assessmentAssigneesTable, assessmentCyclesTable, companiesTable,
+  criterionNotesTable, db, scoresTable, usersTable, type User,
+} from "@workspace/db";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { normalizeEmail, validDestination } from "../lib/invitationPolicy";
 import {
   ListUsersResponse,
   ListUsersQueryParams,
@@ -12,7 +14,6 @@ import {
   GetUserParams,
   UpdateUserParams,
   ListCompanyUsersParams,
-  TriggerUserPasswordResetParams,
 } from "@workspace/api-zod";
 import { requireAuth } from "./auth";
 import { recordAuditEvent } from "../lib/audit";
@@ -38,28 +39,40 @@ async function getCurrentUser(req: any) {
   return currentUser;
 }
 
-async function hasAnotherActiveSuperAdmin(targetUserId: number) {
-  const [result] = await db.select({ count: count() }).from(usersTable).where(and(
-    eq(usersTable.role, "super_admin"),
-    eq(usersTable.isActive, true),
-  ));
-  if (result.count > 1) return true;
+type MembershipTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-  const [targetUser] = await db.select().from(usersTable).where(eq(usersTable.id, targetUserId));
-  return !(targetUser?.role === "super_admin" && targetUser.isActive);
+function sameMembership(before: User, current: User | undefined): current is User {
+  return current !== undefined && current.id === before.id && current.clerkUserId === before.clerkUserId &&
+    current.role === before.role && current.companyId === before.companyId &&
+    current.isActive === before.isActive && current.email === before.email;
 }
 
-async function companyExists(companyId: number) {
-  const [company] = await db.select().from(companiesTable).where(eq(companiesTable.id, companyId));
-  return Boolean(company);
+async function transferBlockReason(tx: MembershipTx, userId: number) {
+  // Results depend on current membership. Check authorship even without an assignment.
+  const [score] = await tx.select({ id: scoresTable.id }).from(scoresTable)
+    .where(eq(scoresTable.userId, userId)).limit(1);
+  const [note] = await tx.select({ id: criterionNotesTable.id }).from(criterionNotesTable)
+    .where(eq(criterionNotesTable.authorUserId, userId)).limit(1);
+  const [assignment] = await tx.select({ id: assessmentAssigneesTable.id }).from(assessmentAssigneesTable)
+    .where(and(
+      eq(assessmentAssigneesTable.userId, userId),
+      inArray(assessmentAssigneesTable.assessmentId, tx.select({ id: assessmentCyclesTable.id })
+        .from(assessmentCyclesTable).where(inArray(assessmentCyclesTable.status, ["draft", "active"]))),
+    )).limit(1);
+  if (score || note || assignment) {
+    return "This account has an open assessment assignment, scores or authored notes. Retain the account and its history. Use a separate membership for the new role or company.";
+  }
+
+  const [action] = await tx.select({ id: actionsTable.id }).from(actionsTable).where(and(
+    eq(actionsTable.assignedUserId, userId), sql`${actionsTable.status} != 'completed'`,
+  )).limit(1);
+  return action ? "Complete or hand over outstanding actions before moving this account" : null;
 }
 
-function isRemovingSuperAdminAccess(targetUser: any, updates: Record<string, unknown>) {
-  if (targetUser.role !== "super_admin" || !targetUser.isActive) return false;
-  if (updates.isActive === false) return true;
-  if (typeof updates.role === "string" && updates.role !== "super_admin") return true;
-  if (updates.companyId != null) return true;
-  return false;
+async function uniqueMapping(tx: MembershipTx, email: string) {
+  const matches = await tx.select({ id: usersTable.id }).from(usersTable)
+    .where(sql`lower(btrim(${usersTable.email})) = ${normalizeEmail(email)}`).limit(2);
+  return matches.length === 1;
 }
 
 // GET /users
@@ -129,161 +142,104 @@ router.get("/users/:id", requireAuth, async (req: any, res): Promise<void> => {
 router.patch("/users/:id", requireAuth, async (req: any, res): Promise<void> => {
   const params = UpdateUserParams.safeParse(req.params);
   if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
-
-  const currentUser = await getCurrentUser(req);
-  if (!currentUser) { res.status(401).json({ error: "Unauthorized" }); return; }
-
-  const [targetUser] = await db.select().from(usersTable).where(eq(usersTable.id, params.data.id));
-  if (!targetUser) { res.status(404).json({ error: "User not found" }); return; }
-
-  if (currentUser.role !== "super_admin" && !(currentUser.role === "company_admin" && currentUser.companyId === targetUser.companyId) && currentUser.id !== targetUser.id) {
-    res.status(403).json({ error: "Forbidden" });
-    return;
-  }
-
   const parsed = UpdateUserBody.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
+  const data = parsed.data;
 
-  const updates: any = {};
-  if (parsed.data.firstName !== undefined) updates.firstName = parsed.data.firstName;
-  if (parsed.data.lastName !== undefined) updates.lastName = parsed.data.lastName;
-  if (currentUser.role === "super_admin") {
-    if (parsed.data.role != null) updates.role = parsed.data.role;
-    if (Object.prototype.hasOwnProperty.call(parsed.data, "companyId")) updates.companyId = parsed.data.companyId ?? null;
-    if (parsed.data.isActive != null) updates.isActive = parsed.data.isActive;
-  } else if (currentUser.role === "company_admin") {
-    if (parsed.data.isActive != null && targetUser.role !== "super_admin" && targetUser.id !== currentUser.id) {
-      updates.isActive = parsed.data.isActive;
+  const result = await db.transaction(async tx => {
+    // Separate statement: at READ COMMITTED, waiters see the winning edit on reload.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(20261214, 2)`);
+    const [actorPreview] = await tx.select().from(usersTable)
+      .where(eq(usersTable.clerkUserId, req.clerkUserId));
+    if (!actorPreview?.isActive || !validDestination(actorPreview.role, actorPreview.companyId)) {
+      return { status: 403, error: "Forbidden" };
     }
-  }
-
-  const effectiveRole = updates.role ?? targetUser.role;
-  const effectiveCompanyId = Object.prototype.hasOwnProperty.call(updates, "companyId")
-    ? updates.companyId
-    : targetUser.companyId;
-
-  if (effectiveRole === "super_admin") {
-    updates.companyId = null;
-  } else if (currentUser.role === "super_admin") {
-    if (effectiveCompanyId == null) {
-      res.status(400).json({ error: "companyId is required for company-scoped users" });
-      return;
+    const global = actorPreview.role === "super_admin";
+    const self = actorPreview.id === params.data.id;
+    if (!global && (data.role != null || data.companyId !== undefined ||
+        (actorPreview.role !== "company_admin" && (!self || data.isActive != null)))) {
+      return { status: 403, error: "Forbidden" };
     }
-    if (!(await companyExists(effectiveCompanyId))) {
-      res.status(400).json({ error: "Company not found" });
-      return;
+    if (self && data.isActive === false) return { status: 409, error: "You cannot deactivate your own account" };
+
+    const byId = eq(usersTable.id, params.data.id);
+    const scope = global ? undefined : and(
+      eq(usersTable.companyId, actorPreview.companyId!), inArray(usersTable.role, ["company_admin", "company_user"]),
+    );
+    const [targetPreview] = await tx.select().from(usersTable).where(and(byId, scope));
+    if (!targetPreview) return { status: 404, error: "User not found" };
+
+    const role = data.role ?? targetPreview.role;
+    const companyId = data.companyId === undefined ? targetPreview.companyId : data.companyId;
+    if (!validDestination(role, companyId) || (companyId !== null && !Number.isSafeInteger(companyId))) {
+      return { status: 400, error: "Super Admins must be global and company roles require a company" };
     }
-  }
 
-  if (isRemovingSuperAdminAccess(targetUser, updates) && !(await hasAnotherActiveSuperAdmin(targetUser.id))) {
-    res.status(400).json({ error: "Cannot remove the final active Super Admin" });
-    return;
-  }
+    // Match archive and invitation ordering: companies by ID first, then memberships.
+    const companyIds = [...new Set([actorPreview.companyId, targetPreview.companyId, companyId]
+      .filter(id => id !== null))];
+    if (companyIds.length) {
+      const companies = await tx.select().from(companiesTable).where(inArray(companiesTable.id, companyIds))
+        .orderBy(companiesTable.id).for("share");
+      if (companies.length !== companyIds.length) return { status: 404, error: "Company not found" };
+      if (companies.some(c => !c.isActive)) return { status: 409, error: "Company is inactive" };
+    }
+    const members = await tx.select().from(usersTable)
+      .where(and(inArray(usersTable.id, [actorPreview.id, targetPreview.id]), scope))
+      .orderBy(usersTable.id).for("update");
+    const actor = members.find(user => user.id === actorPreview.id);
+    const target = members.find(user => user.id === targetPreview.id);
+    if (!sameMembership(actorPreview, actor) || !sameMembership(targetPreview, target)) {
+      return { status: 409, error: "Membership changed. Refresh and try again." };
+    }
+    const isActive = data.isActive ?? target.isActive;
+    if (!await uniqueMapping(tx, actor.email) || (!self && !await uniqueMapping(tx, target.email))) {
+      return { status: 409, error: "Ambiguous account mapping. Contact support." };
+    }
+    if (target.role === "super_admin" && target.isActive && (role !== "super_admin" || !isActive)) {
+      const admins = await tx.select().from(usersTable).where(and(
+        eq(usersTable.role, "super_admin"), eq(usersTable.isActive, true),
+      ));
+      let hasBackup = false;
+      for (const admin of admins) {
+        if (admin.id === target.id || admin.companyId !== null) continue;
+        if (admin.id === actor.id || await uniqueMapping(tx, admin.email)) {
+          hasBackup = true;
+          break;
+        }
+      }
+      if (!hasBackup) {
+        return { status: 409, error: "Cannot remove the final active Super Admin" };
+      }
+    }
+    if (target.companyId !== companyId) {
+      const error = await transferBlockReason(tx, target.id);
+      if (error) return { status: 409, error };
+    }
 
-  const [user] = await db.update(usersTable).set(updates).where(eq(usersTable.id, params.data.id)).returning();
-  if (updates.role != null && targetUser.role !== user.role) {
-    await recordAuditEvent(req, {
-      currentUser,
-      eventType: "user.role_changed",
-      companyId: user.companyId ?? targetUser.companyId ?? null,
-      targetType: "user",
-      targetId: user.id,
-      metadata: {
-        previousRole: targetUser.role,
-        nextRole: user.role,
-      },
-    });
-  }
-  if (Object.prototype.hasOwnProperty.call(updates, "companyId") && targetUser.companyId !== user.companyId) {
-    await recordAuditEvent(req, {
-      currentUser,
-      eventType: "user.company_changed",
-      companyId: user.companyId ?? targetUser.companyId ?? null,
-      targetType: "user",
-      targetId: user.id,
-      metadata: {
-        previousCompanyId: targetUser.companyId,
-        nextCompanyId: user.companyId,
-      },
-    });
-  }
-  if (Object.prototype.hasOwnProperty.call(updates, "isActive") && targetUser.isActive !== user.isActive) {
-    await recordAuditEvent(req, {
-      currentUser,
-      eventType: user.isActive ? "user.activated" : "user.deactivated",
-      companyId: user.companyId ?? targetUser.companyId ?? null,
-      targetType: "user",
-      targetId: user.id,
-      metadata: {
-        previousIsActive: targetUser.isActive,
-        nextIsActive: user.isActive,
-      },
-    });
-  }
-  res.json(GetUserResponse.parse(formatUser(user)));
-});
+    const [user] = await tx.update(usersTable).set({
+      firstName: data.firstName, lastName: data.lastName, role, companyId, isActive,
+    }).where(byId).returning();
+    const audit = (eventType: string, metadata: Record<string, unknown>) => recordAuditEvent(req, {
+      currentUser: actor, eventType, companyId: companyId ?? target.companyId,
+      targetType: "user", targetId: user.id, metadata,
+    }, tx);
+    if (role !== target.role) {
+      await audit("user.role_changed", { previousRole: target.role, nextRole: role });
+    }
+    if (companyId !== target.companyId) {
+      await audit("user.company_changed", { previousCompanyId: target.companyId, nextCompanyId: companyId });
+    }
+    if (isActive !== target.isActive) {
+      await audit(isActive ? "user.activated" : "user.deactivated", {
+        previousIsActive: target.isActive, nextIsActive: isActive,
+      });
+    }
+    return { user: GetUserResponse.parse(formatUser(user)) };
+  }, { isolationLevel: "read committed" });
 
-router.post("/users/:id/password-reset", requireAuth, async (req: any, res): Promise<void> => {
-  const params = TriggerUserPasswordResetParams.safeParse(req.params);
-  if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
-
-  const currentUser = await getCurrentUser(req);
-  if (!currentUser || (currentUser.role !== "super_admin" && currentUser.role !== "company_admin")) {
-    res.status(403).json({ error: "Forbidden" });
-    return;
-  }
-
-  const [targetUser] = await db.select().from(usersTable).where(eq(usersTable.id, params.data.id));
-  if (!targetUser) { res.status(404).json({ error: "User not found" }); return; }
-  if (currentUser.role !== "super_admin" && currentUser.companyId !== targetUser.companyId) {
-    res.status(403).json({ error: "Forbidden" });
-    return;
-  }
-  if (targetUser.role === "super_admin" && currentUser.role !== "super_admin") {
-    res.status(403).json({ error: "Forbidden" });
-    return;
-  }
-
-  const clerkSecretKey = process.env["CLERK_SECRET_KEY"];
-  if (!clerkSecretKey) {
-    res.status(503).json({ error: "Clerk secret key is not configured" });
-    return;
-  }
-
-  const baseUrl = process.env["PUBLIC_APP_URL"] || process.env["APP_URL"] || process.env["BASE_URL"];
-  const redirectUrl = baseUrl ? new URL("/sign-in", baseUrl).toString() : undefined;
-  const clerk = createClerkClient({ secretKey: clerkSecretKey });
-  try {
-    await clerk.invitations.createInvitation({
-      emailAddress: targetUser.email,
-      ignoreExisting: true,
-      notify: true,
-      redirectUrl,
-    });
-  } catch (error) {
-    req.log?.warn({ err: error, targetUserId: targetUser.id }, "Failed to request Clerk password setup email");
-    res.status(502).json({ error: "Failed to request password setup email" });
-    return;
-  }
-
-  await recordAuditEvent(req, {
-    currentUser,
-    eventType: "user.password_setup_requested",
-    companyId: targetUser.companyId ?? null,
-    targetType: "user",
-    targetId: targetUser.id,
-    metadata: {
-      provider: "clerk",
-      hasEmail: Boolean(targetUser.email),
-    },
-  });
-
-  res.status(202).json({
-    userId: targetUser.id,
-    email: targetUser.email,
-    provider: "clerk",
-    status: "requested",
-  });
+  if (result.error) { res.status(result.status).json({ error: result.error }); return; }
+  res.json(result.user);
 });
 
 export default router;

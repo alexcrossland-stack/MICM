@@ -147,7 +147,7 @@ Drizzle ORM schema lives in `lib/db/src/schema/`. Tables:
 |---|---|
 | `companies` | Tenant organisations |
 | `users` | Platform users linked to Clerk accounts |
-| `invitations` | Shareable onboarding tokens |
+| `invitations` | One-time onboarding invitations; new tokens are stored as digests |
 | `domains` | Six MICM domains (seeded, read-only at runtime) |
 | `categories` | Sub-groups within each domain |
 | `criteria` | Standard questions for future assessments; reversible inclusion flag |
@@ -243,7 +243,8 @@ The API server proxies Clerk's CDN at `/api/__clerk` so that production deployme
 ### Sign-in flow
 
 - Unauthenticated requests to protected routes redirect to `/sign-in`
-- After sign-in Clerk calls the `/api/auth/me` endpoint which upserts the user record in the DB
+- After sign-in the app reads `/api/users/me/role` by Clerk user ID. Sign-in never creates or relinks a membership.
+- **Invite new user** is for first registration. For existing members, **Recover existing account** shares the normal sign-in URL. Recovery is handled by Clerk or the original sign-in provider; MICM does not request a reset or handle passwords.
 - The user's `role` and `companyId` are stored in the `users` table (not in the Clerk JWT)
 
 ---
@@ -258,7 +259,11 @@ The API server proxies Clerk's CDN at `/api/__clerk` so that production deployme
 
 **Tenant isolation** is enforced at the API layer — Company Admins and Company Users can only access records where `company_id` matches their own. Super Admins can query any company.
 
-A user's role is set in the `users` table. To promote a user to Super Admin, update `role` directly in the database — there is no UI for this action by design.
+Use **Users** for audited membership changes. Only Super Admins can change roles or transfer members. Super Admins have no company; company roles require an active company. Company Admins can edit names and manage active status within their company. No one can deactivate themselves or remove the final active Super Admin.
+
+Company changes, including moves to or from global access, are blocked by open actions, draft or active assessment assignments (even after submission), any scores or authored assessment notes. Retain the original account and its history and use a separate membership for new access. See [pilot support and handover](docs/PILOT_ONBOARDING.md#existing-accounts-and-handover).
+
+For archive compatibility, `PATCH /api/users/{id}` takes a transaction-scoped advisory lock, previews the memberships, then locks the actor, source and destination **companies** in ascending ID order before locking **users** in ascending ID order. It rejects inactive companies and changed memberships before writing the update and audit events together.
 
 ---
 

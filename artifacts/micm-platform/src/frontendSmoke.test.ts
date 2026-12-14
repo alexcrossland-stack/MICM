@@ -398,7 +398,7 @@ vi.mock("@workspace/api-client-react", () => {
     }),
     useGetCompany: () => result(companies[0]),
     useGetCompanyReport: vi.fn(() => result(companyReport)),
-    useListUsers: vi.fn(() => result([])),
+    useListUsers: vi.fn(() => result([{ id: 2, email: "admin@acme.test", role: "company_admin", isActive: true }])),
     useListActions: vi.fn(() => result(companyReport.actions)),
     useCreateAction: () => result(undefined),
     useUpdateAction: () => result(undefined),
@@ -457,6 +457,10 @@ vi.mock("@workspace/api-client-react", () => {
     useListAuditLogs: () => result(auditLogs),
     useListAssessments: () => result(assessments),
     useListCompanies: () => result(companies),
+    useListInvitations: () => result([]),
+    useCreateInvitation: () => result(undefined),
+    useCancelInvitation: () => result(undefined),
+    useUpdateUser: () => result(undefined),
     useListCompanyUsers: vi.fn(() => result([
       { id: 2, firstName: "Admin", lastName: "A", email: "admin@acme.test", role: "company_admin" },
       { id: 3, firstName: "User", lastName: "A", email: "user@acme.test", role: "company_user", isActive: !smokeState.inactiveRespondent },
@@ -485,6 +489,7 @@ import CompaniesPage, { companyArchiveConfirmationMatches } from "./pages/Compan
 import Dashboard from "./pages/Dashboard";
 import ProgrammePage from "./pages/Programme";
 import ReportsPage from "./pages/Reports";
+import UsersPage from "./pages/Users";
 
 function setRole(role: SmokeRole, userId = role === "company_user" ? 3 : 2) {
   smokeState.currentUser = {
@@ -512,6 +517,14 @@ describe("frontend smoke coverage", () => {
     smokeState.inactiveRespondent = false;
     smokeState.outsideRespondent = false;
     setRole("company_admin");
+  });
+
+  it("separates new invitations from account recovery and hides self-archive", () => {
+    const users = render(React.createElement(UsersPage));
+    expect(users).toContain("admin@acme.test");
+    expect(users).toContain("Invite new user");
+    expect(users).toContain("Recover existing account");
+    expect(users).not.toContain(">Archive<");
   });
 
   it("shows role-appropriate navigation for Super Admin, Company Admin, and Company User", () => {
