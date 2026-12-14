@@ -958,6 +958,23 @@ beforeEach(() => {
 describe("company archive", () => {
   beforeEach(() => mock.reset());
 
+  it("preserves COMPANY_ARCHIVED when a tenant score save queues behind archive", async () => {
+    signInAs("clerk-user-a");
+    const transaction = mock.db.transaction;
+    const queued = vi.spyOn(mock.db, "transaction").mockImplementationOnce(callback => {
+      // Authentication saw an active company, but archive committed before the save.
+      mock.state.rows.companies[0].isActive = false;
+      return transaction(callback);
+    });
+    try {
+      const response = await request(app).post("/api/scores")
+        .send({ assessmentId: 102, scores: [{ criterionId: 1, score: 2 }] }).expect(409);
+      expect(response.body.code).toBe("COMPANY_ARCHIVED");
+    } finally {
+      queued.mockRestore();
+    }
+  });
+
   it("denies tenant data without membership or an active destination", async () => {
     signInAs("unmapped");
     await request(app).get("/api/domains").expect(403);

@@ -713,7 +713,7 @@ describe("frontend smoke coverage", () => {
   it.each(["read", "save"])("clears tenant data on a revoked %s but not a normal permission denial", async operation => {
     const client = new QueryClient();
     const revoked = vi.fn();
-    const stop = watchMembership(client, revoked);
+    const stop = watchMembership(client, revoked, false);
     const key = ["tenant"];
     client.setQueryData(key, "Cached data");
     const fail = async (code: string) => {
@@ -730,6 +730,32 @@ describe("frontend smoke coverage", () => {
       expect(revoked).toHaveBeenCalledTimes(1);
       expect(client.getQueryData(key)).toBeUndefined();
       expect(client.getMutationCache().getAll()).toHaveLength(0);
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
+
+  it.each([false, true])("handles queued archive saves without revoking global history (super admin: %s)", async isSuperAdmin => {
+    const client = new QueryClient();
+    const revoked = vi.fn();
+    const stop = watchMembership(client, revoked, isSuperAdmin);
+    const key = ["assessment", 102];
+    client.setQueryData(key, "Saved assessment");
+    const conflict = async (code: string) => {
+      const mutation = client.getMutationCache().build(client, {
+        mutationFn: async () => { throw { status: 409, data: { code } }; },
+      });
+      await expect(mutation.execute(undefined)).rejects.toMatchObject({ status: 409 });
+    };
+    try {
+      await conflict("QUESTION_VERSION_CONFLICT");
+      expect(revoked).not.toHaveBeenCalled();
+      expect(client.getQueryData(key)).toBe("Saved assessment");
+      await conflict("COMPANY_ARCHIVED");
+      expect(revoked).toHaveBeenCalledTimes(isSuperAdmin ? 0 : 1);
+      expect(client.getQueryData(key)).toBe(isSuperAdmin ? "Saved assessment" : undefined);
+      if (!isSuperAdmin) expect(client.getMutationCache().getAll()).toHaveLength(0);
     } finally {
       stop();
       client.clear();
