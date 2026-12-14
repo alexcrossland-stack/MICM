@@ -1,13 +1,14 @@
 import { Switch, Route, Router as WouterRouter, useLocation, Redirect } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ClerkProvider, SignIn, SignUp, useAuth, useUser } from "@clerk/react";
+import { ClerkProvider, SignIn, SignUp, useAuth, useUser, UserButton } from "@clerk/react";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { RoleContext, useCurrentUser } from "@/hooks/useAuth";
 import { Button } from "@/components/ui/button";
 import { captureInvitation, clearInvitation, readInvitation, returnPath } from "@/lib/invitationFlow";
 import { ThemeProvider } from "@/components/ThemeProvider";
-import { setBaseUrl, setAuthTokenGetter } from "@workspace/api-client-react";
+import { setBaseUrl, setAuthTokenGetter, useGetMyRole } from "@workspace/api-client-react";
 
 import NotFound from "@/pages/not-found";
 import Dashboard from "@/pages/Dashboard";
@@ -42,7 +43,7 @@ const clerkProxyUrl = (import.meta.env.VITE_CLERK_PROXY_URL as string) || undefi
 // Passing /api here would double-prefix every request → /api/api/…
 setBaseUrl(BASE || null);
 
-const queryClient = new QueryClient({
+const createClient = () => new QueryClient({
   defaultOptions: {
     queries: {
       retry: (failureCount, error: any) => {
@@ -60,13 +61,71 @@ function stripBase(path: string): string {
     : path;
 }
 
-function TokenSync() {
-  const { getToken } = useAuth();
-  useEffect(() => {
+// Separate clients keep late responses and mutation invalidations attached
+// to the session and membership that initiated them.
+function CacheBoundary({ children }: { children: ReactNode }) {
+  const [client] = useState(createClient);
+  useEffect(() => () => client.clear(), [client]);
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}
+
+function MembershipRoutes() {
+  const { isSignedIn } = useAuth();
+  const role = useGetMyRole({
+    query: { enabled: !!isSignedIn, staleTime: 0, retry: false, refetchInterval: 30_000 } as any,
+    request: { cache: "no-store" },
+  });
+  const membership = role.isError ? undefined : role.data;
+  if (!isSignedIn) return <Redirect to="/sign-in" />;
+  if (!membership) {
+    if (role.isLoading) return null;
+    const missing = (role.error as { status?: number })?.status === 404;
+    return (
+      <div role="alert" className="flex items-center justify-center gap-3 min-h-screen">
+        {missing ? "Open your invitation link to join." : "Account unavailable."}
+        <Button variant="outline" onClick={() => role.refetch()}>Retry</Button>
+        <UserButton />
+      </div>
+    );
+  }
+
+  return (
+    <RoleContext.Provider value={membership}>
+      <CacheBoundary key={JSON.stringify([membership?.userId, membership?.role, membership?.companyId])}>
+        <ProtectedRoutes />
+      </CacheBoundary>
+    </RoleContext.Provider>
+  );
+}
+
+function SessionRoutes() {
+  const { getToken, userId, sessionId, isLoaded } = useAuth();
+  const [historyVersion, setHistoryVersion] = useState(0);
+  useLayoutEffect(() => {
     setAuthTokenGetter(() => getToken());
     return () => setAuthTokenGetter(null);
   }, [getToken]);
-  return null;
+
+  useEffect(() => {
+    const reset = () => setHistoryVersion(value => value + 1);
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) reset(); };
+    window.addEventListener("popstate", reset);
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("popstate", reset);
+      window.removeEventListener("pageshow", restore);
+    };
+  }, []);
+
+  if (!isLoaded) return null;
+  // Sign-in and invitation acceptance must work before a membership exists.
+  // Onboarding clears this client on success, including any previous role.
+  return (
+    <CacheBoundary key={JSON.stringify([userId, sessionId, historyVersion])}>
+      <AppRoutes />
+      <Toaster />
+    </CacheBoundary>
+  );
 }
 
 type AuthPageProps = { destination?: string; cancel: () => void };
@@ -91,6 +150,8 @@ function SignUpPage({ destination, cancel }: AuthPageProps) {
 
 function ProtectedRoutes() {
   const { isSignedIn, isLoaded } = useUser();
+  const { isSuperAdmin, isCompanyAdmin } = useCurrentUser();
+  const canManage = isSuperAdmin || isCompanyAdmin;
 
   if (!isLoaded) {
     return (
@@ -116,9 +177,9 @@ function ProtectedRoutes() {
         <Route path="/assessments/:id/questions"><Redirect to="/assessment-questions" /></Route>
         <Route path="/assessments/:id" component={AssessmentDetailPage} />
         <Route path="/actions" component={ActionsPage} />
-        <Route path="/users" component={UsersPage} />
+        <Route path="/users">{canManage ? <UsersPage /> : <Redirect to="/" />}</Route>
         <Route path="/companies" component={CompaniesPage} />
-        <Route path="/reports" component={ReportsPage} />
+        <Route path="/reports">{canManage ? <ReportsPage /> : <Redirect to="/" />}</Route>
         <Route path="/analytics" component={AnalyticsPage} />
         <Route path="/programme" component={ProgrammePage} />
         <Route path="/audit-logs" component={AuditLogsPage} />
@@ -165,7 +226,7 @@ function AppRoutes() {
           ? <OnboardingPage invitation={invitation} clear={cancel} />
           : <Redirect to="/sign-in" replace />)}
       </Route>
-      <Route component={ProtectedRoutes} />
+      <Route component={MembershipRoutes} />
     </Switch>
   );
 }
@@ -182,15 +243,11 @@ function ClerkProviderWithRoutes() {
       routerPush={(to) => setLocation(stripBase(to))}
       routerReplace={(to) => setLocation(stripBase(to), { replace: true })}
     >
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <TooltipProvider>
-            <TokenSync />
-            <AppRoutes />
-            <Toaster />
-          </TooltipProvider>
-        </ThemeProvider>
-      </QueryClientProvider>
+      <ThemeProvider>
+        <TooltipProvider>
+          <SessionRoutes />
+        </TooltipProvider>
+      </ThemeProvider>
     </ClerkProvider>
   );
 }
