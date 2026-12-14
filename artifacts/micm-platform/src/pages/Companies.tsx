@@ -25,7 +25,7 @@ export function companyArchiveConfirmationMatches(companyName: string, confirmat
 
 export default function CompaniesPage() {
   const { isSuperAdmin } = useCurrentUser();
-  const { setSelectedCompanyId } = useSelectedCompany();
+  const { selectedCompanyId, setSelectedCompanyId } = useSelectedCompany();
   const qc = useQueryClient();
   const { toast } = useToast();
   const [formOpen, setFormOpen] = useState(false);
@@ -82,12 +82,14 @@ export default function CompaniesPage() {
   }
 
   async function handleToggleActive() {
-    if (!archiveCompany) return;
+    if (!archiveCompany || !archiveConfirmationValid || updating) return;
     const company = archiveCompany;
     const nextActive = !company.isActive;
     try {
       await updateCompany({ id: company.id, data: { isActive: nextActive } });
-      qc.invalidateQueries();
+      if (!nextActive && selectedCompanyId === company.id) setSelectedCompanyId(null);
+      qc.removeQueries({ type: "inactive" });
+      await qc.invalidateQueries();
       toast({ title: nextActive ? "Company reactivated" : "Company archived" });
       setArchiveCompany(null);
       setArchiveConfirmation("");
@@ -147,9 +149,11 @@ export default function CompaniesPage() {
                     </div>
                   </div>
                   <div className="flex gap-1 flex-shrink-0">
-                    <Button variant="ghost" size="sm" onClick={() => openEdit(co)} className="h-7 w-7 p-0">
-                      <Pencil className="w-3.5 h-3.5" />
-                    </Button>
+                    {co.isActive && (
+                      <Button variant="ghost" size="sm" onClick={() => openEdit(co)} className="h-7 w-7 p-0">
+                        <Pencil className="w-3.5 h-3.5" />
+                      </Button>
+                    )}
                     <Button
                       variant={co.isActive ? "destructive" : "outline"}
                       size="sm"
@@ -162,7 +166,11 @@ export default function CompaniesPage() {
                     </Button>
                   </div>
                 </div>
-                <div className="mt-3 flex gap-2">
+                {!co.isActive ? (
+                  <Link href={companyScopedPath("/reports", co.id)}>
+                    <Button variant="outline" size="sm" className="mt-3 text-xs h-7">View report history</Button>
+                  </Link>
+                ) : <div className="mt-3 flex gap-2">
                   <Link href={companyScopedPath("/info", co.id)}>
                     <Button variant="outline" size="sm" className="text-xs h-7">Info</Button>
                   </Link>
@@ -175,7 +183,7 @@ export default function CompaniesPage() {
                   <Link href={companyScopedPath("/reports", co.id)}>
                     <Button variant="outline" size="sm" className="text-xs h-7">Reports</Button>
                   </Link>
-                </div>
+                </div>}
               </CardContent>
             </Card>
           ))}
@@ -243,11 +251,11 @@ export default function CompaniesPage() {
               <div className="rounded-md border border-border bg-muted/40 p-3 text-sm">
                 {archiveCompany.isActive ? (
                   <p>
-                    Archiving <span className="font-semibold">{archiveCompany.name}</span> will hide it from normal company selectors and lists. Existing assessments, actions, reports, and audit history will be preserved.
+                    Archiving <span className="font-semibold">{archiveCompany.name}</span> stops company access for all members, including those signed in, and expires pending invitation links. Existing work and audit history remain read-only for Super Admins.
                   </p>
                 ) : (
                   <p>
-                    Reactivating <span className="font-semibold">{archiveCompany.name}</span> will make it available in normal company selectors and lists again.
+                    Reactivating <span className="font-semibold">{archiveCompany.name}</span> restores access for active members only. Disabled accounts stay disabled and expired links cannot be reused.
                   </p>
                 )}
               </div>

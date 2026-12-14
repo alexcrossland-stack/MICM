@@ -1,8 +1,8 @@
 import { Router, type IRouter } from "express";
-import { sql } from "drizzle-orm";
-import { db, companiesTable, createQuestionSnapshot, loadAssessmentQuestions, questionTree, type QuestionDatabase } from "@workspace/db";
+import { db, createQuestionSnapshot, loadAssessmentQuestions, questionTree, type QuestionDatabase } from "@workspace/db";
+import { activeCompanyIds, lockActiveScope } from "../lib/companyAccess";
 import { usersTable, assessmentCyclesTable, assessmentAssigneesTable, scoresTable, domainsTable, type User, type AssessmentCycle } from "@workspace/db";
-import { eq, and, inArray } from "drizzle-orm";
+import { eq, and, inArray, sql } from "drizzle-orm";
 import {
   ListAssessmentsResponse,
   CreateAssessmentBody,
@@ -130,7 +130,11 @@ router.get("/assessments", requireAuth, async (req: any, res): Promise<void> => 
   const [currentUser] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, req.clerkUserId));
   if (!currentUser) { res.status(401).json({ error: "Unauthorized" }); return; }
 
-  const cycles = await db.select().from(assessmentCyclesTable).where(cycleScope(currentUser, queryParams.data.companyId));
+  const cycles = await db.select().from(assessmentCyclesTable).where(and(
+    cycleScope(currentUser, queryParams.data.companyId),
+    currentUser.role === "super_admin" && queryParams.data.companyId == null
+      ? inArray(assessmentCyclesTable.companyId, activeCompanyIds()) : undefined,
+  ));
   const result = await Promise.all(cycles.map(cycle => buildAssessmentCycle(cycle, currentUser)));
   res.json(ListAssessmentsResponse.parse(result));
 });
@@ -150,8 +154,7 @@ router.post("/assessments", requireAuth, questionRoute(async (req: any, res): Pr
   }
 
   const cycle = await db.transaction(async tx => {
-  const [company] = await tx.select().from(companiesTable).where(eq(companiesTable.id, parsed.data.companyId));
-  if (!company?.isActive) throw new QuestionError(400, "Select an active company");
+  await lockActiveScope(tx, parsed.data.companyId, currentUser);
   const [created] = await tx.insert(assessmentCyclesTable).values({
     companyId: parsed.data.companyId,
     name: parsed.data.name,
@@ -276,7 +279,7 @@ router.post("/assessments/:id/assign", requireAuth, questionRoute(async (req: an
 
   const result = await db.transaction(async tx => {
     const [record] = await tx.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, params.data.id)).for("update");
-    const cycle = await authorizeQuestions(tx, record, currentUser, true);
+    const cycle = await authorizeQuestions(tx, record, currentUser);
     if (cycle.status === "completed") throw new QuestionError(409, "Completed assessment participants cannot be changed");
 
     const existing = await tx.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, cycle.id));
@@ -288,10 +291,7 @@ router.post("/assessments/:id/assign", requireAuth, questionRoute(async (req: an
 
     // Retained rows need no revalidation. Only scoring can enrol a global user.
     const changedIds = [...added, ...omitted.map(a => a.userId)];
-    const changedUsers = changedIds.length ? await tx.select({
-      id: usersTable.id, role: usersTable.role, companyId: usersTable.companyId, isActive: usersTable.isActive,
-    }).from(usersTable).where(inArray(usersTable.id, changedIds)).for("share") : [];
-    const byId = new Map(changedUsers.map(user => [user.id, user]));
+    const byId = await lockActiveScope(tx, cycle.companyId, currentUser, changedIds);
     for (const id of added) {
       const user = byId.get(id);
       if (!user?.isActive || user.companyId !== cycle.companyId || user.role === "super_admin") {

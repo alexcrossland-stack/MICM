@@ -12,7 +12,7 @@ const smokeState = vi.hoisted(() => ({
   currentUser: {
     isLoaded: true,
     isSignedIn: true,
-    role: "company_admin" as SmokeRole,
+    role: "company_admin" as SmokeRole | undefined,
     companyId: 1,
     companyName: "Acme Precision",
     userId: 2,
@@ -476,7 +476,8 @@ vi.mock("@workspace/api-client-react", () => {
   };
 });
 
-import AppShell from "./components/AppShell";
+import AppShell, { watchMembership } from "./components/AppShell";
+import { QueryClient } from "@tanstack/react-query";
 import { useListUsers, useListCompanyUsers, useListActions, useGetCompanyReport } from "@workspace/api-client-react";
 import ActionsPage from "./pages/Actions";
 import AssessmentsPage from "./pages/Assessments";
@@ -707,6 +708,71 @@ describe("frontend smoke coverage", () => {
     expect(unassignedUserAssessment).toContain("Assessment unavailable");
     expect(unassignedUserAssessment).not.toContain("Evidence notes");
     expect(unassignedUserAssessment).not.toContain("Add note");
+  });
+
+  it.each(["read", "save"])("clears tenant data on a revoked %s but not a normal permission denial", async operation => {
+    const client = new QueryClient();
+    const revoked = vi.fn();
+    const stop = watchMembership(client, revoked, false);
+    const key = ["tenant"];
+    client.setQueryData(key, "Cached data");
+    const fail = async (code: string) => {
+      const request = async () => { throw { status: 403, data: { code } }; };
+      const result = operation === "read"
+        ? client.fetchQuery({ queryKey: key, queryFn: request, retry: false })
+        : client.getMutationCache().build(client, { mutationFn: request }).execute(undefined);
+      await expect(result).rejects.toMatchObject({ status: 403 });
+    };
+    try {
+      await fail("FORBIDDEN");
+      expect(client.getQueryData(key)).toBe("Cached data");
+      await fail("MEMBERSHIP_INACTIVE");
+      expect(revoked).toHaveBeenCalledTimes(1);
+      expect(client.getQueryData(key)).toBeUndefined();
+      expect(client.getMutationCache().getAll()).toHaveLength(0);
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
+
+  it.each([false, true])("handles queued archive saves without revoking global history (super admin: %s)", async isSuperAdmin => {
+    const client = new QueryClient();
+    const revoked = vi.fn();
+    const stop = watchMembership(client, revoked, isSuperAdmin);
+    const key = ["assessment", 102];
+    client.setQueryData(key, "Saved assessment");
+    const conflict = async (code: string) => {
+      const mutation = client.getMutationCache().build(client, {
+        mutationFn: async () => { throw { status: 409, data: { code } }; },
+      });
+      await expect(mutation.execute(undefined)).rejects.toMatchObject({ status: 409 });
+    };
+    try {
+      await conflict("QUESTION_VERSION_CONFLICT");
+      expect(revoked).not.toHaveBeenCalled();
+      expect(client.getQueryData(key)).toBe("Saved assessment");
+      await conflict("COMPANY_ARCHIVED");
+      expect(revoked).toHaveBeenCalledTimes(isSuperAdmin ? 0 : 1);
+      expect(client.getQueryData(key)).toBe(isSuperAdmin ? "Saved assessment" : undefined);
+      if (!isSuperAdmin) expect(client.getMutationCache().getAll()).toHaveLength(0);
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
+
+  it("hides cached tenant content on a failed membership refresh even with a previous company", () => {
+    setRole("company_user");
+    const previous = smokeState.currentUser.role;
+    smokeState.currentUser.role = undefined;
+    try {
+      const html = render(React.createElement(AppShell, null, "Cached assessment"));
+      expect(html).not.toMatch(/Cached assessment|Acme Precision|Dashboard/);
+      expect(html).toContain("Access unavailable");
+    } finally {
+      smokeState.currentUser.role = previous;
+    }
   });
 
   it("shows only assigned work and a status control without requesting directories or reports", () => {

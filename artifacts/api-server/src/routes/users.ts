@@ -16,6 +16,7 @@ import {
   ListCompanyUsersParams,
 } from "@workspace/api-zod";
 import { requireAuth } from "./auth";
+import { currentUsers } from "../lib/companyAccess";
 import { recordAuditEvent } from "../lib/audit";
 
 const router: IRouter = Router();
@@ -92,6 +93,8 @@ router.get("/users", requireAuth, async (req: any, res): Promise<void> => {
     filters.push(eq(usersTable.companyId, currentUser.companyId));
   } else if (queryParams.data.companyId != null) {
     filters.push(eq(usersTable.companyId, queryParams.data.companyId));
+  } else {
+    filters.push(currentUsers());
   }
   if (queryParams.data.role != null) filters.push(eq(usersTable.role, queryParams.data.role));
   if (queryParams.data.isActive != null) filters.push(eq(usersTable.isActive, queryParams.data.isActive));
