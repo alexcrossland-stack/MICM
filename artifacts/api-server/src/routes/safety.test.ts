@@ -298,7 +298,8 @@ const mock = vi.hoisted(() => {
   }
 
   function projectRow(row: Row, selection: any): Row {
-    if (!selection) return row;
+    // A SELECT result retains its original values after a subsequent UPDATE.
+    if (!selection) return { ...row };
     const projected: Row = {};
     for (const [key, value] of Object.entries(selection)) {
       const column = value as ColumnRef | { kind: string };
@@ -336,7 +337,12 @@ const mock = vi.hoisted(() => {
       return this;
     }
 
-    for() { return this; }
+    for(mode: string) {
+      if (this.tableName === "users" || this.tableName === "companies") {
+        recordLock(this.tableName, mode, this.execute().map(row => row.id));
+      }
+      return this;
+    }
 
     execute() {
       let rows = [...(state.rows[this.tableName] ?? [])].filter((row) => matches(row, this.predicate));
@@ -499,7 +505,8 @@ const mock = vi.hoisted(() => {
   const assessmentQuestionsTable = makeTable("assessmentQuestions", ["id", "assessmentId", "sourceCriterionId", "categoryId", "domainId", "domainName", "domainDescription", "domainOrder", "categoryName", "categoryOrder", "name", "description", "baselineDescription", "excellenceDescription", "orderIndex", "isIncluded", "createdAt", "updatedAt"]);
   reset();
 
-  return { state, reset, tables: { ...tables, assessmentQuestionsTable }, db, pool, eq, and, inArray, count, sql, clerkInvitationCreate };
+  const recordLock = vi.fn();
+  return { state, reset, tables: { ...tables, assessmentQuestionsTable }, db, pool, eq, and, inArray, count, sql, clerkInvitationCreate, recordLock };
 });
 
 const getUser = vi.hoisted(() => vi.fn());
@@ -951,6 +958,128 @@ beforeEach(() => {
   });
 });
 
+describe("company archive", () => {
+  beforeEach(() => mock.reset());
+
+  it("denies tenant data without membership or an active destination", async () => {
+    signInAs("unmapped");
+    await request(app).get("/api/domains").expect(403);
+    signInAs("clerk-user-a");
+    mock.state.rows.users[2].companyId = null;
+    await request(app).get("/api/domains").expect(403);
+  });
+
+  it("permanently expires only this company's pending links without changing user flags", async () => {
+    signInAs("clerk-super");
+    mock.state.rows.users[2].isActive = false;
+    const flags = mock.state.rows.users.map(u => u.isActive);
+    for (const companyId of [1, 2]) {
+      await request(app).post("/api/invitations").send({ companyId, role: "company_user", email: "new" + companyId + "@example.test" }).expect(201);
+    }
+    await request(app).patch("/api/companies/1").send({ isActive: false }).expect(200);
+    expect(mock.state.rows.invitations.map(i => i.status)).toEqual(["expired", "pending"]);
+    expect(mock.state.rows.auditLogs.at(-1)).toMatchObject({ eventType: "company.archived", metadata: { invitationsExpired: 1 } });
+    expect(mock.state.rows.users.map(u => u.isActive)).toEqual(flags);
+    await request(app).patch("/api/companies/1").send({ isActive: true }).expect(200);
+    expect(mock.state.rows.invitations[0].status).toBe("expired");
+    signInAs("clerk-user-a");
+    await request(app).get("/api/users/me").expect(403);
+  });
+
+  it.each(["archive", "cleanup"])("rolls back %s on audit failure", async operation => {
+    signInAs("clerk-super");
+    await request(app).post("/api/invitations").send({ companyId: 1, role: "company_user", email: "new@example.test" }).expect(201);
+    const before = structuredClone(mock.state.rows);
+    const failure = vi.spyOn(mock.db, "insert").mockImplementation(() => { throw new Error("audit failed"); });
+    try {
+      const attempt = operation === "archive" ? request(app).patch("/api/companies/1").send({ isActive: false })
+        : request(app).post("/api/companies/1/cleanup").send({ confirmCompanyName: "Acme Precision", dryRun: false });
+      await attempt.expect(500);
+      expect(mock.state.rows).toEqual(before);
+    } finally {
+      failure.mockRestore();
+    }
+  });
+
+  it("does not deactivate a global role even with a stale company link", async () => {
+    signInAs("clerk-super");
+    mock.state.rows.users[2].role = "super_admin";
+    const result = await request(app).post("/api/companies/1/cleanup")
+      .send({ confirmCompanyName: "Acme Precision", dryRun: false }).expect(200);
+    expect(result.body.usersDeactivated).toBe(1);
+    expect(mock.state.rows.users[2].isActive).toBe(true);
+  });
+
+  it("locks the company before actor and assignee in ascending user ID order", async () => {
+    signInAs("clerk-admin-a");
+    mock.state.rows.users[1].id = 10;
+    mock.recordLock.mockClear();
+    await request(app).post("/api/assessments/101/assign").send({ userIds: [3] }).expect(200);
+    expect(mock.recordLock.mock.calls).toEqual([["companies", "share", [1]], ["users", "share", [3, 10]]]);
+    mock.recordLock.mockClear();
+    await request(app).patch("/api/actions/1").send({ assignedUserId: 3 }).expect(200);
+    expect(mock.recordLock.mock.calls).toEqual([["companies", "share", [1]], ["users", "share", [3, 10]]]);
+  });
+
+  it("blocks global writes to archived records", async () => {
+    signInAs("clerk-super");
+    await request(app).patch("/api/companies/1").send({ isActive: false }).expect(200);
+    const before = structuredClone(mock.state.rows);
+    const attempts = [
+      request(app).patch("/api/companies/1").send({ name: "Edited" }),
+      request(app).patch("/api/companies/1").send({ isActive: true, name: "Edited" }),
+      request(app).patch("/api/users/3").send({ isActive: false }),
+      request(app).patch("/api/users/2").send({ companyId: 2 }),
+      request(app).patch("/api/users/4").send({ companyId: 1 }),
+      request(app).post("/api/assessments/101/assign").send({ userIds: [3] }),
+      request(app).post("/api/actions").send({ companyId: 1, title: "New", priority: "high", domainId: 1 }),
+      request(app).patch("/api/actions/1").send({ status: "completed" }),
+      request(app).delete("/api/actions/1"),
+      request(app).put("/api/targets/1/1").send({ targetScore: 2 }),
+      request(app).patch("/api/assessments/102").send({ name: "Edited" }),
+      request(app).post("/api/assessment-criterion-notes").send({ assessmentId: 103, criterionId: 2, note: "Edited" }),
+    ];
+    for (const attempt of attempts) expect.soft((await attempt).status, attempt.url).toBe(409);
+    expect(mock.state.rows).toEqual(before);
+  });
+
+  it.each(["clerk-user-a", "clerk-admin-a"])("freezes an existing %s session and restores only active members", async actor => {
+    signInAs(actor);
+    await request(app).get("/api/users/me/role").expect(200);
+    signInAs("clerk-super");
+    await request(app).patch("/api/companies/1").send({ isActive: false }).expect(200);
+    signInAs(actor);
+    for (const path of ["users/me", "users/me/role", "domains", "companies/1", "assessments/102", "actions"]) {
+      await request(app).get("/api/" + path).expect(403);
+    }
+    signInAs("clerk-admin-b");
+    await request(app).get("/api/companies/2").expect(200);
+    signInAs("clerk-super");
+    await request(app).patch("/api/companies/1").send({ isActive: true }).expect(200);
+    signInAs(actor);
+    await request(app).get("/api/users/me/role").expect(200);
+  });
+
+  it("preserves explicit history but removes archived work from current totals", async () => {
+    signInAs("clerk-super");
+    await request(app).patch("/api/companies/1").send({ isActive: false }).expect(200);
+    for (const path of ["companies/1", "assessments/103", "reports/company/1", "actions/1"]) {
+      await request(app).get("/api/" + path).expect(200);
+    }
+    const report = await request(app).get("/api/reports/superadmin").expect(200);
+    expect(report.body).toMatchObject({ totalCompanies: 1, totalAssessments: 2, totalUsers: 3, companySummaries: [{ companyId: 2 }] });
+    const programme = await request(app).get("/api/reports/programme").expect(200);
+    expect(programme.body.kpis.participatingCompanies).toBe(1);
+    for (const path of ["users", "actions", "assessments"]) {
+      const response = await request(app).get("/api/" + path).expect(200);
+      expect(response.body.some((row: Row) => row.companyId === 1), path).toBe(false);
+      expect(response.body.some((row: Row) => row.companyId === 2), path).toBe(true);
+      const history = await request(app).get("/api/" + path).query({ companyId: 1 }).expect(200);
+      expect(history.body.some((row: Row) => row.companyId === 1), path).toBe(true);
+    }
+  });
+});
+
 describe("tenant isolation and role permissions", () => {
   beforeEach(() => {
     mock.reset();
@@ -1180,61 +1309,112 @@ describe("tenant isolation and role permissions", () => {
     expect(globalUsers.status).toBe(200);
     expect(globalUsers.body.map((user: any) => user.id).sort()).toEqual([1, 2, 3, 4, 5]);
 
-    const reassignment = await request(app)
+    const blocked = await request(app)
       .patch("/api/users/3")
+      .send({ role: "company_admin", companyId: 2 });
+    expect(blocked.status).toBe(409);
+    expect(mock.state.rows.users.find(u => u.id === 3)).toMatchObject({ companyId: 1, role: "company_user" });
+
+    const reassignment = await request(app)
+      .patch("/api/users/2")
       .send({ role: "company_admin", companyId: 2 });
     expect(reassignment.status).toBe(200);
     expect(reassignment.body.role).toBe("company_admin");
     expect(reassignment.body.companyId).toBe(2);
 
-    signInAs("clerk-admin-a");
+    signInAs("clerk-admin-b");
     const scopedUsers = await request(app).get("/api/users");
     expect(scopedUsers.status).toBe(200);
-    expect(scopedUsers.body.map((user: any) => user.companyId)).toEqual([1]);
+    expect(scopedUsers.body.map((user: any) => user.companyId)).toEqual([2, 2, 2]);
 
-    const crossCompanyUpdate = await request(app).patch("/api/users/4").send({ isActive: false });
-    expect(crossCompanyUpdate.status).toBe(403);
+    const crossCompanyUpdate = await request(app).patch("/api/users/3").send({ isActive: false });
+    expect(crossCompanyUpdate.status).toBe(404);
   });
 
   it("prevents removing the final active Super Admin", async () => {
     signInAs("clerk-super");
 
     const deactivateResponse = await request(app).patch("/api/users/1").send({ isActive: false });
-    expect(deactivateResponse.status).toBe(400);
-    expect(deactivateResponse.body.error).toContain("final active Super Admin");
+    expect(deactivateResponse.status).toBe(409);
 
     const demoteResponse = await request(app).patch("/api/users/1").send({ role: "company_admin", companyId: 1 });
-    expect(demoteResponse.status).toBe(400);
+    expect(demoteResponse.status).toBe(409);
     expect(demoteResponse.body.error).toContain("final active Super Admin");
   });
 
-  it("triggers Clerk-managed password setup emails without exposing credentials", async () => {
+  it("requires a usable backup before self-demotion and audits the original authority", async () => {
     signInAs("clerk-super");
-    process.env.CLERK_SECRET_KEY = "test-clerk-secret-route-validation";
-    process.env.PUBLIC_APP_URL = "https://app.example.test";
+    const backup = mock.state.rows.users[1];
+    Object.assign(backup, { role: "super_admin", companyId: null, email: " USER-A@EXAMPLE.TEST " });
+    const demote = () => request(app).patch("/api/users/1").send({ role: "company_admin", companyId: 1 });
+    await demote().expect(409);
+    backup.email = "backup@example.test";
+    await demote().expect(200);
+    expect(mock.state.rows.auditLogs).toMatchObject([
+      { actorRole: "super_admin", eventType: "user.role_changed", metadata: { previousRole: "super_admin", nextRole: "company_admin" } },
+      { actorRole: "super_admin", eventType: "user.company_changed", metadata: { previousCompanyId: null, nextCompanyId: 1 } },
+    ]);
+  });
 
-    const response = await request(app).post("/api/users/3/password-reset");
-    expect(response.status).toBe(202);
-    expect(response.body).toEqual({
-      userId: 3,
-      email: "user-a@example.test",
-      provider: "clerk",
-      status: "requested",
-    });
-    expect(mock.clerkInvitationCreate).toHaveBeenCalledWith({
-      emailAddress: "user-a@example.test",
-      ignoreExisting: true,
-      notify: true,
-      redirectUrl: "https://app.example.test/sign-in",
-    });
-    expect(JSON.stringify(response.body)).not.toContain("token");
+  it("retires invitation-based password reset even for administrators", async () => {
+    signInAs("clerk-super");
+    await request(app).post("/api/users/3/password-reset").expect(404);
+    expect(mock.clerkInvitationCreate).not.toHaveBeenCalled();
+  });
 
+  it("distinguishes recovered membership from an unmapped first sign-in without registering either", async () => {
+    signInAs("clerk-user-a");
+    await request(app).get("/api/users/me/role").expect(200).expect(({ body }) => {
+      expect(body).toMatchObject({ userId: 3, companyId: 1, role: "company_user" });
+    });
+    signInAs("new-identity");
+    await request(app).get("/api/users/me/role").expect(404);
+    expect(mock.state.rows.users).toHaveLength(5);
+    expect(mock.state.rows.invitations).toHaveLength(0);
+  });
+
+  it("denies self-deactivation, company transfers and privilege changes by company roles", async () => {
     signInAs("clerk-admin-a");
-    const crossCompanyResponse = await request(app).post("/api/users/5/password-reset");
-    expect(crossCompanyResponse.status).toBe(403);
+    await request(app).patch("/api/users/2").send({ isActive: false }).expect(409);
+    await request(app).patch("/api/users/3").send({ companyId: 2, firstName: "Changed" }).expect(403);
+    await request(app).patch("/api/users/3").send({ role: "super_admin" }).expect(403);
+    signInAs("clerk-user-a");
+    await request(app).patch("/api/users/3").send({ role: "company_admin" }).expect(403);
+    expect(mock.state.rows.users.find(u => u.id === 3)).toMatchObject({ firstName: "User", role: "company_user", companyId: 1 });
+  });
 
-    delete process.env.CLERK_SECRET_KEY;
-    delete process.env.PUBLIC_APP_URL;
+  it("rejects inconsistent destinations, archived companies and ambiguous emails", async () => {
+    signInAs("clerk-super");
+    const patch = (data: Row) => request(app).patch("/api/users/2").send(data);
+    await patch({ role: "super_admin", companyId: 2 }).expect(400);
+    await patch({ companyId: null }).expect(400);
+    mock.state.rows.companies[1].isActive = false;
+    await patch({ companyId: 2 }).expect(409);
+    mock.state.rows.users[3].email = " ADMIN-A@EXAMPLE.TEST ";
+    await patch({ role: "super_admin", companyId: null }).expect(409);
+  });
+
+  it("refuses transfers and promotions out of an archived company", async () => {
+    signInAs("clerk-super");
+    mock.state.rows.companies[0].isActive = false;
+    await request(app).patch("/api/users/2").send({ companyId: 2 }).expect(409);
+    await request(app).patch("/api/users/2").send({ role: "super_admin", companyId: null }).expect(409);
+    expect(mock.state.rows.users[1]).toMatchObject({ role: "company_admin", companyId: 1 });
+  });
+
+  it("only permits transfer after outstanding assignments are resolved and preserves history", async () => {
+    signInAs("clerk-super");
+    const move = () => request(app).patch("/api/users/3").send({ companyId: 2 });
+    mock.state.rows.actions[0].status = "completed";
+    await move().expect(409);
+    mock.state.rows.assessmentAssignees[0].completedAt = new Date();
+    mock.state.rows.actions[0].status = "on_hold";
+    await move().expect(409);
+    mock.state.rows.actions[0].status = "completed";
+    const history = structuredClone(mock.state.rows.assessmentAssignees);
+    await move().expect(200);
+    expect(mock.state.rows.assessmentAssignees).toEqual(history);
+    expect(mock.state.rows.actions[0]).toMatchObject({ companyId: 1, assignedUserId: 3 });
   });
 });
 

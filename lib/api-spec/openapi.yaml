@@ -304,25 +304,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/User"
-
-  /users/{id}/password-reset:
-    post:
-      operationId: triggerUserPasswordReset
-      tags: [users]
-      summary: Trigger a Clerk-managed password setup/reset email
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: integer
-      responses:
-        "202":
-          description: Password setup/reset email requested
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/UserPasswordResetResponse"
+        "400": { description: Invalid user fields or role and company combination }
+        "401": { description: Authentication required }
+        "403": { description: Membership change not permitted }
+        "404": { description: User or company not found in scope }
+        "409":
+          description: Self-deactivation, final active Super Admin, unresolved assignments, inactive company or ambiguous membership
 
   # ─── Invitations ─────────────────────────────────────────────────────────────
 
@@ -1512,25 +1499,6 @@ components:
           type: ["integer", "null"]
         isActive:
           type: ["boolean", "null"]
-
-    UserPasswordResetResponse:
-      type: object
-      properties:
-        userId:
-          type: integer
-        email:
-          type: string
-        provider:
-          type: string
-          enum: [clerk]
-        status:
-          type: string
-          enum: [requested]
-      required:
-        - userId
-        - email
-        - provider
-        - status
 
     # ─── Invitation ──────────────────────────────────────────────────────────────
 

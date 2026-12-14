@@ -12,7 +12,7 @@ const smokeState = vi.hoisted(() => ({
   currentUser: {
     isLoaded: true,
     isSignedIn: true,
-    role: "company_admin" as SmokeRole,
+    role: "company_admin" as SmokeRole | undefined,
     companyId: 1,
     companyName: "Acme Precision",
     userId: 2,
@@ -405,7 +405,7 @@ vi.mock("@workspace/api-client-react", () => {
     }),
     useGetCompany: () => result(companies[0]),
     useGetCompanyReport: vi.fn(() => result(companyReport)),
-    useListUsers: vi.fn(() => result([])),
+    useListUsers: vi.fn(() => result([{ id: 2, email: "admin@acme.test", role: "company_admin", isActive: true }])),
     useListActions: vi.fn(() => result(companyReport.actions)),
     useCreateAction: () => result(undefined),
     useUpdateAction: () => result(undefined),
@@ -464,6 +464,10 @@ vi.mock("@workspace/api-client-react", () => {
     useListAuditLogs: () => result(auditLogs),
     useListAssessments: () => result(assessments),
     useListCompanies: () => result(companies),
+    useListInvitations: () => result([]),
+    useCreateInvitation: () => result(undefined),
+    useCancelInvitation: () => result(undefined),
+    useUpdateUser: () => result(undefined),
     useListCompanyUsers: vi.fn(() => result([
       { id: 2, firstName: "Admin", lastName: "A", email: "admin@acme.test", role: "company_admin" },
       { id: 3, firstName: "User", lastName: "A", email: "user@acme.test", role: "company_user", isActive: !smokeState.inactiveRespondent },
@@ -479,7 +483,8 @@ vi.mock("@workspace/api-client-react", () => {
   };
 });
 
-import AppShell from "./components/AppShell";
+import AppShell, { watchMembership } from "./components/AppShell";
+import { QueryClient } from "@tanstack/react-query";
 import { useListUsers, useListCompanyUsers, useListActions, useGetCompanyReport } from "@workspace/api-client-react";
 import ActionsPage from "./pages/Actions";
 import AssessmentsPage from "./pages/Assessments";
@@ -492,6 +497,7 @@ import CompaniesPage, { companyArchiveConfirmationMatches } from "./pages/Compan
 import Dashboard from "./pages/Dashboard";
 import ProgrammePage from "./pages/Programme";
 import ReportsPage from "./pages/Reports";
+import UsersPage from "./pages/Users";
 
 function setRole(role: SmokeRole, userId = role === "company_user" ? 3 : 2) {
   smokeState.currentUser = {
@@ -519,6 +525,14 @@ describe("frontend smoke coverage", () => {
     smokeState.inactiveRespondent = false;
     smokeState.outsideRespondent = false;
     setRole("company_admin");
+  });
+
+  it("separates new invitations from account recovery and hides self-archive", () => {
+    const users = render(React.createElement(UsersPage));
+    expect(users).toContain("admin@acme.test");
+    expect(users).toContain("Invite new user");
+    expect(users).toContain("Recover existing account");
+    expect(users).not.toContain(">Archive<");
   });
 
   it("shows role-appropriate navigation for Super Admin, Company Admin, and Company User", () => {
@@ -729,6 +743,45 @@ describe("frontend smoke coverage", () => {
     expect(unassignedUserAssessment).toContain("Assessment unavailable");
     expect(unassignedUserAssessment).not.toContain("Evidence notes");
     expect(unassignedUserAssessment).not.toContain("Add note");
+  });
+
+  it.each(["read", "save"])("clears tenant data on a revoked %s but not a normal permission denial", async operation => {
+    const client = new QueryClient();
+    const revoked = vi.fn();
+    const stop = watchMembership(client, revoked);
+    const key = ["tenant"];
+    client.setQueryData(key, "Cached data");
+    const fail = async (code: string) => {
+      const request = async () => { throw { status: 403, data: { code } }; };
+      const result = operation === "read"
+        ? client.fetchQuery({ queryKey: key, queryFn: request, retry: false })
+        : client.getMutationCache().build(client, { mutationFn: request }).execute(undefined);
+      await expect(result).rejects.toMatchObject({ status: 403 });
+    };
+    try {
+      await fail("FORBIDDEN");
+      expect(client.getQueryData(key)).toBe("Cached data");
+      await fail("MEMBERSHIP_INACTIVE");
+      expect(revoked).toHaveBeenCalledTimes(1);
+      expect(client.getQueryData(key)).toBeUndefined();
+      expect(client.getMutationCache().getAll()).toHaveLength(0);
+    } finally {
+      stop();
+      client.clear();
+    }
+  });
+
+  it("hides cached tenant content on a failed membership refresh even with a previous company", () => {
+    setRole("company_user");
+    const previous = smokeState.currentUser.role;
+    smokeState.currentUser.role = undefined;
+    try {
+      const html = render(React.createElement(AppShell, null, "Cached assessment"));
+      expect(html).not.toMatch(/Cached assessment|Acme Precision|Dashboard/);
+      expect(html).toContain("Access unavailable");
+    } finally {
+      smokeState.currentUser.role = previous;
+    }
   });
 
   it("shows only assigned work and a status control without requesting directories or reports", () => {

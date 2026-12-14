@@ -27,14 +27,14 @@ export function actionScope(actor: User, selectedCompanyId?: number | null) {
 }
 
 // An action assignment does not confer access to its linked assessment.
-export async function visibleActionLinks(actor: User, actions: Action[]) {
+export async function visibleActionLinks(actor: User, actions: Action[], store: QuestionDatabase = db) {
   if (!actions.length || actor.role === "super_admin") return actions;
   if (actor.companyId == null) return [];
   const cycleIds = actions.flatMap(a => a.assessmentId == null ? [] : [a.assessmentId]);
   const userIds = actions.flatMap(a => a.assignedUserId == null ? [] : [a.assignedUserId]);
-  const cycles = await db.select({ id: assessmentCyclesTable.id }).from(assessmentCyclesTable)
+  const cycles = await store.select({ id: assessmentCyclesTable.id }).from(assessmentCyclesTable)
     .where(and(cycleScope(actor), inArray(assessmentCyclesTable.id, cycleIds)));
-  const assignees = await db.select({ id: usersTable.id }).from(usersTable)
+  const assignees = await store.select({ id: usersTable.id }).from(usersTable)
     .where(and(eq(usersTable.companyId, actor.companyId), inArray(usersTable.id, userIds)));
   const visibleCycles = new Set(cycles.map(c => c.id));
   const visibleUsers = new Set(assignees.map(u => u.id));

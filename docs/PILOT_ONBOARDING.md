@@ -76,7 +76,7 @@ Reconcile pending invitations and verify both artifacts again before reopening.
 
 ## New member invitations
 
-1. In **Users**, choose **Invite User**. Confirm the recipient address, role and
+1. In **Users**, choose **Invite new user**. Confirm the recipient address, role and
    active company. Only Super Admins may issue global Super Admin invitations.
    Existing and inactive memberships cannot be changed by invitation.
 2. Select **Create invitation**. At **Invitation created**, select **Copy link**
@@ -93,6 +93,31 @@ Reconcile pending invitations and verify both artifacts again before reopening.
    company and role. Check wrong-account refusal, cancellation, expired links,
    replay and cached old pages. Never attach links, session data or unredacted
    traces to evidence.
+
+## Existing accounts and handover
+
+1. For an existing member, select **Users > Recover existing account > Copy sign-in link**.
+   Share the normal sign-in URL, never an invitation. The member enters their
+   existing email and uses Clerk's **Forgot password** option or their original
+   sign-in provider. Do not request passwords, verification codes or reset links.
+2. If access is still blocked, check active status and escalate missing or duplicate
+   mappings for authorised review. Do not create a replacement identity. Recovery
+   does not reactivate a membership or change a role.
+3. Before release, test recovery separately from registration with an existing
+   synthetic member and a controlled staging inbox. Confirm the original membership,
+   company and role remain unchanged and no invitation was issued. Record only
+   the delivery outcome, never message contents or identifiers.
+4. Only a Super Admin may change a role or company in **Users > Edit User**.
+   Confirm the destination and obtain an approved handover first. Finish or
+   reassign open actions and resolve outstanding assessment assignments through
+   the approved assessment process. Preserve previous answers and history.
+   Verify the membership and audit events after saving. Keep another active
+   global administrator before demotion; self-deactivation is blocked.
+
+If rollback is required, pause membership changes, block the retired
+`POST /api/users/{id}/password-reset` route and retain the invitation safeguards.
+Restore the last verified API and UI together and reconcile audited changes
+before reopening. No schema rollback is required.
 
 ## Company Admin Quick-Start Guide
 

@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
-import { usersTable, actionsTable, assessmentCyclesTable, type Action, type User } from "@workspace/db";
-import { eq, and } from "drizzle-orm";
+import { usersTable, actionsTable, assessmentCyclesTable, type Action, type User, type QuestionDatabase } from "@workspace/db";
+import { eq, and, inArray } from "drizzle-orm";
 import {
   ListActionsResponse,
   CreateActionBody,
@@ -16,6 +16,7 @@ import {
 } from "@workspace/api-zod";
 import { actionScope, visibleActionLinks } from "../lib/workScope";
 import { requireAuth } from "./auth";
+import { activeCompanyIds, CompanyAccessError, companyWrite, lockActiveScope } from "../lib/companyAccess";
 import { recordAuditEvent } from "../lib/audit";
 
 const router: IRouter = Router();
@@ -42,26 +43,26 @@ function canReadCompany(currentUser: any, companyId: number) {
   return currentUser.role === "super_admin" || currentUser.companyId === companyId;
 }
 
-async function visibleActions(actor: User, actions: Action[]) {
-  return (await visibleActionLinks(actor, actions)).map(formatAction);
+async function visibleActions(actor: User, actions: Action[], store: QuestionDatabase = db) {
+  return (await visibleActionLinks(actor, actions, store)).map(formatAction);
 }
 
-async function validateActionCompanyReferences(companyId: number, input: { assessmentId?: number | null; assignedUserId?: number | null }) {
+async function lockActionScope(tx: QuestionDatabase, companyId: number, actor: User,
+  input: { assessmentId?: number | null; assignedUserId?: number | null }) {
+  const members = await lockActiveScope(tx, companyId, actor, input.assignedUserId == null ? [] : [input.assignedUserId]);
   if (input.assessmentId != null) {
-    const [assessment] = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, input.assessmentId));
+    const [assessment] = await tx.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, input.assessmentId));
     if (!assessment || assessment.companyId !== companyId) {
-      return "Assessment must belong to the action company";
+      throw new CompanyAccessError(400, "Assessment must belong to the action company");
     }
   }
 
   if (input.assignedUserId != null) {
-    const [assignedUser] = await db.select().from(usersTable).where(eq(usersTable.id, input.assignedUserId));
+    const assignedUser = members.get(input.assignedUserId);
     if (!assignedUser || assignedUser.companyId !== companyId || !assignedUser.isActive) {
-      return "Assigned user must be an active user in the action company";
+      throw new CompanyAccessError(400, "Assigned user must be an active user in the action company");
     }
   }
-
-  return null;
 }
 
 // GET /actions/summary
@@ -102,6 +103,8 @@ router.get("/actions", requireAuth, async (req: any, res): Promise<void> => {
   const { companyId, assignedUserId, assessmentId, status } = queryParams.data;
   const actions = await db.select().from(actionsTable).where(and(
     actionScope(currentUser, companyId),
+    currentUser.role === "super_admin" && companyId == null
+      ? inArray(actionsTable.companyId, activeCompanyIds()) : undefined,
     assignedUserId != null ? eq(actionsTable.assignedUserId, assignedUserId) : undefined,
     assessmentId != null ? eq(actionsTable.assessmentId, assessmentId) : undefined,
     status != null ? eq(actionsTable.status, status) : undefined,
@@ -126,42 +129,35 @@ router.post("/actions", requireAuth, async (req: any, res): Promise<void> => {
     res.status(403).json({ error: "Forbidden" });
     return;
   }
-  const referenceError = await validateActionCompanyReferences(parsed.data.companyId, {
-    assessmentId: parsed.data.assessmentId,
-    assignedUserId: parsed.data.assignedUserId,
-  });
-  if (referenceError) {
-    res.status(400).json({ error: referenceError });
-    return;
-  }
+  await companyWrite(req, res, async tx => {
+    await lockActionScope(tx, parsed.data.companyId, currentUser, parsed.data);
+    const [action] = await tx.insert(actionsTable).values({
+      companyId: parsed.data.companyId,
+      assessmentId: parsed.data.assessmentId,
+      domainId: parsed.data.domainId,
+      title: parsed.data.title,
+      description: parsed.data.description,
+      priority: parsed.data.priority,
+      assignedUserId: parsed.data.assignedUserId,
+      dueDate: parsed.data.dueDate ? new Date(parsed.data.dueDate) : undefined,
+    }).returning();
 
-  const [action] = await db.insert(actionsTable).values({
-    companyId: parsed.data.companyId,
-    assessmentId: parsed.data.assessmentId,
-    domainId: parsed.data.domainId,
-    title: parsed.data.title,
-    description: parsed.data.description,
-    priority: parsed.data.priority,
-    assignedUserId: parsed.data.assignedUserId,
-    dueDate: parsed.data.dueDate ? new Date(parsed.data.dueDate) : undefined,
-  }).returning();
-
-  await recordAuditEvent(req, {
-    currentUser,
-    eventType: "action.created",
-    companyId: action.companyId,
-    targetType: "action",
-    targetId: action.id,
-    metadata: {
-      assessmentId: action.assessmentId,
-      domainId: action.domainId,
-      priority: action.priority,
-      assignedUserId: action.assignedUserId ?? null,
-      hasDueDate: Boolean(action.dueDate),
-    },
-  });
-
-  res.status(201).json(GetActionResponse.parse(formatAction(action)));
+    await recordAuditEvent(req, {
+      currentUser,
+      eventType: "action.created",
+      companyId: action.companyId,
+      targetType: "action",
+      targetId: action.id,
+      metadata: {
+        assessmentId: action.assessmentId,
+        domainId: action.domainId,
+        priority: action.priority,
+        assignedUserId: action.assignedUserId ?? null,
+        hasDueDate: Boolean(action.dueDate),
+      },
+    }, tx);
+    return GetActionResponse.parse(formatAction(action));
+  }, 201);
 });
 
 // GET /actions/:id
@@ -222,33 +218,30 @@ router.patch("/actions/:id", requireAuth, async (req: any, res): Promise<void> =
   if (updates.status === "completed" && parsed.data.completedDate === undefined) updates.completedDate = new Date();
   if (updates.status != null && updates.status !== "completed" && parsed.data.completedDate === undefined) updates.completedDate = null;
 
-  const referenceError = await validateActionCompanyReferences(existingAction.companyId, {
-    assignedUserId: Object.prototype.hasOwnProperty.call(updates, "assignedUserId") ? updates.assignedUserId : existingAction.assignedUserId,
-  });
-  if (referenceError) {
-    res.status(400).json({ error: referenceError });
-    return;
-  }
-
   const previousStatus = existingAction.status;
   const previousPriority = existingAction.priority;
-  const [action] = await db.update(actionsTable).set(updates).where(scope).returning();
-  if (!action) { res.status(404).json({ error: "Action not found" }); return; }
-  await recordAuditEvent(req, {
-    currentUser,
-    eventType: "action.updated",
-    companyId: action.companyId,
-    targetType: "action",
-    targetId: action.id,
-    metadata: {
-      changedFields: Object.keys(updates),
-      previousStatus,
-      nextStatus: action.status,
-      previousPriority,
-      nextPriority: action.priority,
-    },
+  await companyWrite(req, res, async tx => {
+    await lockActionScope(tx, existingAction.companyId, currentUser, {
+      assignedUserId: updates.assignedUserId === undefined ? existingAction.assignedUserId : updates.assignedUserId,
+    });
+    const [action] = await tx.update(actionsTable).set(updates).where(scope).returning();
+    if (!action) throw new CompanyAccessError(404, "Action not found");
+    await recordAuditEvent(req, {
+      currentUser,
+      eventType: "action.updated",
+      companyId: action.companyId,
+      targetType: "action",
+      targetId: action.id,
+      metadata: {
+        changedFields: Object.keys(updates),
+        previousStatus,
+        nextStatus: action.status,
+        previousPriority,
+        nextPriority: action.priority,
+      },
+    }, tx);
+    return GetActionResponse.parse((await visibleActions(currentUser, [action], tx))[0]);
   });
-  res.json(GetActionResponse.parse((await visibleActions(currentUser, [action]))[0]));
 });
 
 // DELETE /actions/:id
@@ -268,21 +261,23 @@ router.delete("/actions/:id", requireAuth, async (req: any, res): Promise<void> 
     return;
   }
 
-  await db.delete(actionsTable).where(eq(actionsTable.id, params.data.id));
-  await recordAuditEvent(req, {
-    currentUser,
-    eventType: "action.deleted",
-    companyId: existingAction.companyId,
-    targetType: "action",
-    targetId: existingAction.id,
-    metadata: {
-      assessmentId: existingAction.assessmentId,
-      domainId: existingAction.domainId,
-      status: existingAction.status,
-      priority: existingAction.priority,
-    },
-  });
-  res.sendStatus(204);
+  await companyWrite(req, res, async tx => {
+    await lockActiveScope(tx, existingAction.companyId, currentUser);
+    await tx.delete(actionsTable).where(eq(actionsTable.id, params.data.id));
+    await recordAuditEvent(req, {
+      currentUser,
+      eventType: "action.deleted",
+      companyId: existingAction.companyId,
+      targetType: "action",
+      targetId: existingAction.id,
+      metadata: {
+        assessmentId: existingAction.assessmentId,
+        domainId: existingAction.domainId,
+        status: existingAction.status,
+        priority: existingAction.priority,
+      },
+    }, tx);
+  }, 204);
 });
 
 export default router;

@@ -20,6 +20,7 @@ import {
 } from "@workspace/api-zod";
 import { actionScope, cycleScope } from "../lib/workScope";
 import { requireAuth } from "./auth";
+import { CompanyAccessError, companyWrite, lockMembers, lockCompany, type CompanyTx } from "../lib/companyAccess";
 import { recordAuditEvent } from "../lib/audit";
 import {
   companyChallengeDiff,
@@ -56,7 +57,14 @@ function parseOptionalBooleanQuery(value: unknown): { success: true; value?: boo
   return { success: false };
 }
 
-async function getCompanyCleanupSummary(companyId: number) {
+async function expireInvitations(tx: CompanyTx, companyId: number) {
+  const expired = await tx.update(invitationsTable).set({ status: "expired" })
+    .where(and(eq(invitationsTable.companyId, companyId), eq(invitationsTable.status, "pending")))
+    .returning({ id: invitationsTable.id });
+  return expired.length;
+}
+
+async function getCompanyCleanupSummary(tx: CompanyTx, companyId: number) {
   const [
     companyUsers,
     pendingInvitations,
@@ -65,38 +73,28 @@ async function getCompanyCleanupSummary(companyId: number) {
     actions,
     auditLogs,
   ] = await Promise.all([
-    db.select().from(usersTable).where(eq(usersTable.companyId, companyId)),
-    db.select().from(invitationsTable).where(and(eq(invitationsTable.companyId, companyId), eq(invitationsTable.status, "pending"))),
-    db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, companyId)),
-    db.select().from(criterionNotesTable).where(eq(criterionNotesTable.companyId, companyId)),
-    db.select().from(actionsTable).where(eq(actionsTable.companyId, companyId)),
-    db.select().from(auditLogsTable).where(eq(auditLogsTable.companyId, companyId)),
+    tx.select().from(usersTable).where(eq(usersTable.companyId, companyId)),
+    tx.select().from(invitationsTable).where(and(eq(invitationsTable.companyId, companyId), eq(invitationsTable.status, "pending"))),
+    tx.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, companyId)),
+    tx.select().from(criterionNotesTable).where(eq(criterionNotesTable.companyId, companyId)),
+    tx.select().from(actionsTable).where(eq(actionsTable.companyId, companyId)),
+    tx.select().from(auditLogsTable).where(eq(auditLogsTable.companyId, companyId)),
   ]);
   const assessmentIds = assessments.map((assessment) => assessment.id);
   const scores = assessmentIds.length > 0
-    ? await db.select().from(scoresTable).where(inArray(scoresTable.assessmentId, assessmentIds))
+    ? await tx.select().from(scoresTable).where(inArray(scoresTable.assessmentId, assessmentIds))
     : [];
   const activeCompanyUsers = companyUsers.filter((user) => user.isActive);
 
   return {
-    companyUsers,
-    activeCompanyUsers,
-    pendingInvitations,
-    assessments,
-    scores,
-    evidenceNotes,
-    actions,
-    auditLogs,
-    counts: {
-      users: companyUsers.length,
-      activeUsers: activeCompanyUsers.length,
-      pendingInvitations: pendingInvitations.length,
-      assessments: assessments.length,
-      scores: scores.length,
-      evidenceNotes: evidenceNotes.length,
-      actions: actions.length,
-      auditLogs: auditLogs.length,
-    },
+    users: companyUsers.length,
+    activeUsers: activeCompanyUsers.length,
+    pendingInvitations: pendingInvitations.length,
+    assessments: assessments.length,
+    scores: scores.length,
+    evidenceNotes: evidenceNotes.length,
+    actions: actions.length,
+    auditLogs: auditLogs.length,
   };
 }
 
@@ -277,93 +275,105 @@ router.patch("/companies/:id", requireAuth, async (req: any, res): Promise<void>
     updates.isActive = parsed.data.isActive;
   }
 
-  const [existingCompany] = await db.select().from(companiesTable).where(eq(companiesTable.id, params.data.id));
-  if (!existingCompany) { res.status(404).json({ error: "Company not found" }); return; }
-  const previousStatusDescription = existingCompany.currentStatusDescription ?? null;
-  const previousChallenges = normalizeCompanyChallenges(existingCompany.currentChallenges);
-  const previousStakeholderEngagement = normalizeStakeholderEngagement(existingCompany.stakeholderEngagement);
+  await companyWrite(req, res, async tx => {
+    const existingCompany = await lockCompany(tx, params.data.id, true);
+    await lockMembers(tx, currentUser);
+    if (!existingCompany.isActive && !(updates.isActive === true && Object.keys(updates).length === 1)) {
+      throw new CompanyAccessError(409, "Archived companies can only be reactivated", "COMPANY_ARCHIVED");
+    }
+    if (updates.isActive === false && Object.keys(updates).length !== 1) {
+      throw new CompanyAccessError(409, "Archive separately from other edits");
+    }
+    const previousIsActive = existingCompany.isActive;
+    const previousStatusDescription = existingCompany.currentStatusDescription ?? null;
+    const previousChallenges = normalizeCompanyChallenges(existingCompany.currentChallenges);
+    const previousStakeholderEngagement = normalizeStakeholderEngagement(existingCompany.stakeholderEngagement);
 
-  const [company] = await db.update(companiesTable).set(updates).where(eq(companiesTable.id, params.data.id)).returning();
-  if (!company) { res.status(404).json({ error: "Company not found" }); return; }
-  const currentChallenges = normalizeCompanyChallenges(company.currentChallenges);
-  const currentStakeholderEngagement = normalizeStakeholderEngagement(company.stakeholderEngagement);
-  const companyActiveChanged =
-    Object.prototype.hasOwnProperty.call(updates, "isActive")
-    && existingCompany.isActive !== company.isActive;
-  const statusDescriptionChanged =
-    Object.prototype.hasOwnProperty.call(updates, "currentStatusDescription")
-    && previousStatusDescription !== (company.currentStatusDescription ?? null);
-  const challengesChanged =
-    Object.prototype.hasOwnProperty.call(updates, "currentChallenges")
-    && !sameCompanyChallenges(previousChallenges, currentChallenges);
-  const stakeholderEngagementChanged =
-    Object.prototype.hasOwnProperty.call(updates, "stakeholderEngagement")
-    && !sameStakeholderEngagement(previousStakeholderEngagement, currentStakeholderEngagement);
-  await recordAuditEvent(req, {
-    currentUser,
-    eventType: "company.updated",
-    companyId: company.id,
-    targetType: "company",
-    targetId: company.id,
-    metadata: {
-      changedFields: Object.keys(updates).filter((field) => field !== "contactEmail"),
-      contactEmailChanged: Object.prototype.hasOwnProperty.call(updates, "contactEmail"),
-    },
+    const [company] = await tx.update(companiesTable).set(updates).where(eq(companiesTable.id, params.data.id)).returning();
+    if (!company) throw new CompanyAccessError(404, "Company not found");
+    const currentChallenges = normalizeCompanyChallenges(company.currentChallenges);
+    const currentStakeholderEngagement = normalizeStakeholderEngagement(company.stakeholderEngagement);
+    const companyActiveChanged =
+      Object.prototype.hasOwnProperty.call(updates, "isActive")
+      && previousIsActive !== company.isActive;
+    const statusDescriptionChanged =
+      Object.prototype.hasOwnProperty.call(updates, "currentStatusDescription")
+      && previousStatusDescription !== (company.currentStatusDescription ?? null);
+    const challengesChanged =
+      Object.prototype.hasOwnProperty.call(updates, "currentChallenges")
+      && !sameCompanyChallenges(previousChallenges, currentChallenges);
+    const stakeholderEngagementChanged =
+      Object.prototype.hasOwnProperty.call(updates, "stakeholderEngagement")
+      && !sameStakeholderEngagement(previousStakeholderEngagement, currentStakeholderEngagement);
+    await recordAuditEvent(req, {
+      currentUser,
+      eventType: "company.updated",
+      companyId: company.id,
+      targetType: "company",
+      targetId: company.id,
+      metadata: {
+        changedFields: Object.keys(updates).filter((field) => field !== "contactEmail"),
+        contactEmailChanged: Object.prototype.hasOwnProperty.call(updates, "contactEmail"),
+      },
+    }, tx);
+    if (statusDescriptionChanged) {
+      await recordAuditEvent(req, {
+        currentUser,
+        eventType: "company_info.status_description_updated",
+        companyId: company.id,
+        targetType: "company",
+        targetId: company.id,
+        metadata: {
+          previousLength: previousStatusDescription?.length ?? 0,
+          newLength: company.currentStatusDescription?.length ?? 0,
+        },
+      }, tx);
+    }
+    if (challengesChanged) {
+      await recordAuditEvent(req, {
+        currentUser,
+        eventType: "company_info.challenges_updated",
+        companyId: company.id,
+        targetType: "company",
+        targetId: company.id,
+        metadata: {
+          previousChallengeCount: previousChallenges.length,
+          newChallengeCount: currentChallenges.length,
+          ...companyChallengeDiff(previousChallenges, currentChallenges),
+        },
+      }, tx);
+    }
+    if (stakeholderEngagementChanged) {
+      await recordAuditEvent(req, {
+        currentUser,
+        eventType: "company_info.stakeholder_engagement_updated",
+        companyId: company.id,
+        targetType: "company",
+        targetId: company.id,
+        metadata: {
+          previousCompletedRows: previousStakeholderEngagement.filter((row) => Object.values(row).some(Boolean)).length,
+          newCompletedRows: currentStakeholderEngagement.filter((row) => Object.values(row).some(Boolean)).length,
+        },
+      }, tx);
+    }
+    if (companyActiveChanged) {
+      // Also retire pending links left by archives predating the freeze.
+      const invitationsExpired = await expireInvitations(tx, company.id);
+      await recordAuditEvent(req, {
+        currentUser,
+        eventType: company.isActive ? "company.reactivated" : "company.archived",
+        companyId: company.id,
+        targetType: "company",
+        targetId: company.id,
+        metadata: {
+          invitationsExpired,
+          previousIsActive,
+          nextIsActive: company.isActive,
+        },
+      }, tx);
+    }
+    return GetCompanyResponse.parse(formatCompany(company));
   });
-  if (statusDescriptionChanged) {
-    await recordAuditEvent(req, {
-      currentUser,
-      eventType: "company_info.status_description_updated",
-      companyId: company.id,
-      targetType: "company",
-      targetId: company.id,
-      metadata: {
-        previousLength: previousStatusDescription?.length ?? 0,
-        newLength: company.currentStatusDescription?.length ?? 0,
-      },
-    });
-  }
-  if (challengesChanged) {
-    await recordAuditEvent(req, {
-      currentUser,
-      eventType: "company_info.challenges_updated",
-      companyId: company.id,
-      targetType: "company",
-      targetId: company.id,
-      metadata: {
-        previousChallengeCount: previousChallenges.length,
-        newChallengeCount: currentChallenges.length,
-        ...companyChallengeDiff(previousChallenges, currentChallenges),
-      },
-    });
-  }
-  if (stakeholderEngagementChanged) {
-    await recordAuditEvent(req, {
-      currentUser,
-      eventType: "company_info.stakeholder_engagement_updated",
-      companyId: company.id,
-      targetType: "company",
-      targetId: company.id,
-      metadata: {
-        previousCompletedRows: previousStakeholderEngagement.filter((row) => Object.values(row).some(Boolean)).length,
-        newCompletedRows: currentStakeholderEngagement.filter((row) => Object.values(row).some(Boolean)).length,
-      },
-    });
-  }
-  if (companyActiveChanged) {
-    await recordAuditEvent(req, {
-      currentUser,
-      eventType: company.isActive ? "company.reactivated" : "company.archived",
-      companyId: company.id,
-      targetType: "company",
-      targetId: company.id,
-      metadata: {
-        previousIsActive: existingCompany.isActive,
-        nextIsActive: company.isActive,
-      },
-    });
-  }
-  res.json(GetCompanyResponse.parse(formatCompany(company)));
 });
 
 // POST /companies/:id/cleanup
@@ -383,80 +393,53 @@ router.post("/companies/:id/cleanup", requireAuth, async (req: any, res): Promis
     return;
   }
 
-  const [company] = await db.select().from(companiesTable).where(eq(companiesTable.id, params.data.id));
-  if (!company) {
-    res.status(404).json({ error: "Company not found" });
-    return;
-  }
+  await companyWrite(req, res, async tx => {
+    const company = await lockCompany(tx, params.data.id, true);
+    const activeMembers = and(
+      eq(usersTable.companyId, company.id), eq(usersTable.isActive, true),
+      inArray(usersTable.role, ["company_admin", "company_user"]),
+    );
+    if (parsed.data.dryRun === true) {
+      await lockMembers(tx, currentUser);
+    } else {
+      // Take UPDATE's normal table lock before row locks, avoiding a lock
+      // upgrade while another transaction holds SHARE on the users table.
+      await tx.execute(sql`LOCK TABLE ${usersTable} IN ROW EXCLUSIVE MODE`);
+      await lockMembers(tx, currentUser, activeMembers, "update");
+    }
+    if (parsed.data.confirmCompanyName.trim() !== company.name) {
+      throw new CompanyAccessError(400, "Company name confirmation does not match");
+    }
 
-  if (parsed.data.confirmCompanyName.trim() !== company.name) {
-    res.status(400).json({ error: "Company name confirmation does not match" });
-    return;
-  }
+    const counts = await getCompanyCleanupSummary(tx, company.id);
+    if (parsed.data.dryRun === true) {
+      return formatCompanyCleanupResponse({
+        company, counts, dryRun: true, companyArchived: false, usersDeactivated: 0, invitationsExpired: 0,
+      });
+    }
 
-  const summary = await getCompanyCleanupSummary(company.id);
-  const isDryRun = parsed.data.dryRun === true;
-  if (isDryRun) {
-    res.json(formatCompanyCleanupResponse({
-      company,
-      dryRun: true,
-      companyArchived: false,
-      usersDeactivated: 0,
-      invitationsExpired: 0,
-      counts: summary.counts,
-    }));
-    return;
-  }
-
-  let companyArchived = false;
-  if (company.isActive) {
-    await db.update(companiesTable).set({ isActive: false }).where(eq(companiesTable.id, company.id));
-    companyArchived = true;
-  }
-
-  let usersDeactivated = 0;
-  for (const user of summary.activeCompanyUsers) {
-    await db.update(usersTable).set({ isActive: false }).where(eq(usersTable.id, user.id));
-    usersDeactivated += 1;
-  }
-
-  let invitationsExpired = 0;
-  if (summary.pendingInvitations.length > 0) {
-    await db
-      .update(invitationsTable)
-      .set({ status: "expired" })
-      .where(and(eq(invitationsTable.companyId, company.id), eq(invitationsTable.status, "pending")));
-    invitationsExpired = summary.pendingInvitations.length;
-  }
-
-  await recordAuditEvent(req, {
-    currentUser,
-    eventType: "company.cleanup_archived",
-    companyId: company.id,
-    targetType: "company",
-    targetId: company.id,
-    metadata: {
-      companyArchived,
-      usersDeactivated,
-      invitationsExpired,
-      preserved: {
-        assessments: summary.counts.assessments,
-        scores: summary.counts.scores,
-        evidenceNotes: summary.counts.evidenceNotes,
-        actions: summary.counts.actions,
-        auditLogs: summary.counts.auditLogs,
-      },
-    },
+    const companyArchived = company.isActive;
+    if (companyArchived) {
+      await tx.update(companiesTable).set({ isActive: false }).where(eq(companiesTable.id, company.id));
+    }
+    const deactivated = await tx.update(usersTable).set({ isActive: false })
+      .where(activeMembers)
+      .returning({ id: usersTable.id });
+    const usersDeactivated = deactivated.length;
+    const invitationsExpired = await expireInvitations(tx, company.id);
+    const result = formatCompanyCleanupResponse({
+      company, counts, dryRun: false, companyArchived, usersDeactivated, invitationsExpired,
+    });
+    await recordAuditEvent(req, {
+      currentUser,
+      eventType: "company.cleanup_archived",
+      companyId: company.id,
+      targetType: "company",
+      targetId: company.id,
+      metadata: { companyArchived, usersDeactivated, invitationsExpired, preserved: result.preserved },
+    }, tx);
+    return result;
   });
-
-  res.json(formatCompanyCleanupResponse({
-    company: { ...company, isActive: false },
-    dryRun: false,
-    companyArchived,
-    usersDeactivated,
-    invitationsExpired,
-    counts: summary.counts,
-  }));
 });
 
 // GET /companies/:id/dashboard

@@ -12,6 +12,7 @@ import {
   type QuestionDatabase,
 } from "@workspace/db";
 import { and, eq } from "drizzle-orm";
+import { CompanyAccessError, lockActiveScope } from "./companyAccess";
 import { cycleScope } from "./workScope";
 
 export class QuestionError extends Error {
@@ -62,18 +63,7 @@ export async function authorizeQuestions(
       .where(and(eq(assessmentCyclesTable.id, cycle.id), cycleScope(user)));
     if (!assigned) throw new QuestionError(403, "Forbidden");
   }
-  if (write) {
-    const [company] = await store
-      .select()
-      .from(companiesTable)
-      .where(eq(companiesTable.id, cycle.companyId));
-    if (!company?.isActive)
-      throw new QuestionError(
-        409,
-        "Archived company assessments are read-only",
-        "COMPANY_ARCHIVED",
-      );
-  }
+  if (write) await lockActiveScope(store, cycle.companyId, user);
   return cycle;
 }
 
@@ -191,7 +181,7 @@ export function questionRoute(handler: (req: any, res: any) => Promise<void>) {
     try {
       await handler(req, res);
     } catch (error) {
-      if (error instanceof QuestionError) {
+      if (error instanceof QuestionError || error instanceof CompanyAccessError) {
         res
           .status(error.status)
           .json({ error: error.message, code: error.code });
