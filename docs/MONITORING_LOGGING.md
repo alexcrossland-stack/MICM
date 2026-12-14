@@ -55,7 +55,7 @@ logs off-host.
 | API 4xx spikes | Detects auth, validation, or routing problems | Review by route and role |
 | Auth failures | Detects Clerk/session or user-access issues | Track failed sign-ins and protected-route 401/403 patterns |
 | Report export failures | Detects CSV/PDF/Excel generation problems | Track failed `/api/reports/company/:id/export` requests |
-| Audit logging failures | Detects missing security event records | Search logs for audit recording failures |
+| Audit logging failures | Detects missing security event records | Alert on category `audit_write_failed` for both transactional and best-effort writes |
 | Database connectivity | Detects DB outage or networking issue | Health endpoint database status plus platform DB metrics |
 | Deployment status | Detects failed releases | CI status, deploy logs, and post-deploy smoke checklist |
 | Latency | Detects degradation before hard failures | Track p95 API latency for key routes |
