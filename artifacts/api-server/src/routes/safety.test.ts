@@ -961,6 +961,23 @@ beforeEach(() => {
 describe("company archive", () => {
   beforeEach(() => mock.reset());
 
+  it("preserves COMPANY_ARCHIVED when a tenant score save queues behind archive", async () => {
+    signInAs("clerk-user-a");
+    const transaction = mock.db.transaction;
+    const queued = vi.spyOn(mock.db, "transaction").mockImplementationOnce(callback => {
+      // Authentication saw an active company, but archive committed before the save.
+      mock.state.rows.companies[0].isActive = false;
+      return transaction(callback);
+    });
+    try {
+      const response = await request(app).post("/api/scores")
+        .send({ assessmentId: 102, scores: [{ criterionId: 1, score: 2 }] }).expect(409);
+      expect(response.body.code).toBe("COMPANY_ARCHIVED");
+    } finally {
+      queued.mockRestore();
+    }
+  });
+
   it("denies tenant data without membership or an active destination", async () => {
     signInAs("unmapped");
     await request(app).get("/api/domains").expect(403);
@@ -1315,8 +1332,9 @@ describe("tenant isolation and role permissions", () => {
     expect(blocked.status).toBe(409);
     expect(mock.state.rows.users.find(u => u.id === 3)).toMatchObject({ companyId: 1, role: "company_user" });
 
+    mock.state.rows.users.push({ ...mock.state.rows.users[1], id: 6, clerkUserId: "new-admin", email: "new@example.test" });
     const reassignment = await request(app)
-      .patch("/api/users/2")
+      .patch("/api/users/6")
       .send({ role: "company_admin", companyId: 2 });
     expect(reassignment.status).toBe(200);
     expect(reassignment.body.role).toBe("company_admin");
@@ -1402,12 +1420,36 @@ describe("tenant isolation and role permissions", () => {
     expect(mock.state.rows.users[1]).toMatchObject({ role: "company_admin", companyId: 1 });
   });
 
-  it("only permits transfer after outstanding assignments are resolved and preserves history", async () => {
+  it("blocks moving or promoting an author even without assignments or scores", async () => {
+    signInAs("clerk-super");
+    for (const change of [{ companyId: 2 }, { companyId: null, role: "super_admin" }]) {
+      const response = await request(app).patch("/api/users/2").send(change).expect(409);
+      expect(response.body.error).toMatch(/retain.*history.*separate membership/i);
+    }
+    expect(mock.state.rows.users[1]).toMatchObject({ companyId: 1, role: "company_admin" });
+    expect(mock.state.rows.auditLogs).toHaveLength(0);
+  });
+
+  it("blocks historical scores without an open assignment but allows same-company role edits", async () => {
+    signInAs("clerk-super");
+    mock.state.rows.actions[0].status = "completed";
+    mock.state.rows.assessmentAssignees = mock.state.rows.assessmentAssignees.filter(row => row.assessmentId !== 102);
+    const response = await request(app).patch("/api/users/3").send({ companyId: 2 }).expect(409);
+    expect(response.body.error).toMatch(/retain.*history.*separate membership/i);
+    await request(app).patch("/api/users/3").send({ companyId: 1, role: "company_admin" }).expect(200);
+    expect(mock.state.rows.users[2]).toMatchObject({ companyId: 1, role: "company_admin" });
+  });
+
+  it("blocks a submitted assignment until the cycle closes, then checks open actions", async () => {
     signInAs("clerk-super");
     const move = () => request(app).patch("/api/users/3").send({ companyId: 2 });
+    mock.state.rows.scores = mock.state.rows.scores.filter(row => row.userId !== 3);
     mock.state.rows.actions[0].status = "completed";
     await move().expect(409);
     mock.state.rows.assessmentAssignees[0].completedAt = new Date();
+    const response = await move().expect(409);
+    expect(response.body.error).toMatch(/retain.*history.*separate membership/i);
+    mock.state.rows.assessmentCycles.find(row => row.id === 102)!.status = "completed";
     mock.state.rows.actions[0].status = "on_hold";
     await move().expect(409);
     mock.state.rows.actions[0].status = "completed";
@@ -1558,6 +1600,18 @@ describe("assigned work scope", () => {
   });
 
   const read = async (path: string) => (await request(app).get("/api/" + path).expect(200)).body;
+
+  it("preserves the global contribution without admitting foreign scores after a refused transfer", async () => {
+    const { users } = mock.state.rows;
+    users.push({ ...users[0], id: 20, clerkUserId: "second-super", email: "second-super@example.test" });
+    signInAs("second-super");
+    const before = await read("assessments/103/results");
+    expect(before.aggregateScores.map((s: Row) => s.score)).toEqual([2, 2.5]);
+    const response = await request(app).patch("/api/users/1").send({ role: "company_admin", companyId: 2 }).expect(409);
+    expect(response.body.error).toMatch(/retain.*history.*separate membership/i);
+    expect(await read("assessments/103/results")).toEqual(before);
+    expect(await read("scores?assessmentId=103&userId=5")).toEqual([]);
+  });
 
   it.each([1, 2])("keeps lists, progress, summaries and totals consistent for company %i", async companyId => {
     signInAs(companyId === 1 ? "clerk-user-a" : "clerk-user-b");

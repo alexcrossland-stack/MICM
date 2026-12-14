@@ -40,10 +40,11 @@ const navItems = [
 
 // The role refresh runs in the outer session client. Revoke this membership's
 // cache immediately if a read or save detects a freeze before the next refresh.
-export function watchMembership(client: QueryClient, onRevoked: () => void) {
+export function watchMembership(client: QueryClient, onRevoked: () => void, isSuperAdmin: boolean) {
   const check = (error: unknown) => {
     const failure = error as { status?: number; data?: { code?: string } };
-    if (failure?.status === 401 || failure?.data?.code === "MEMBERSHIP_INACTIVE") {
+    const tenantArchived = !isSuperAdmin && failure?.status === 409 && failure.data?.code === "COMPANY_ARCHIVED";
+    if (failure?.status === 401 || failure?.data?.code === "MEMBERSHIP_INACTIVE" || tenantArchived) {
       onRevoked();
       client.clear();
     }
@@ -65,7 +66,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const client = useQueryClient();
   const [revoked, setRevoked] = useState(false);
 
-  useEffect(() => watchMembership(client, () => setRevoked(true)), [client]);
+  useEffect(() => watchMembership(client, () => setRevoked(true), isSuperAdmin), [client, isSuperAdmin]);
 
   if (!role || revoked) {
     return (
