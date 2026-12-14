@@ -13,6 +13,39 @@ This runbook defines what MICM operators should monitor after deployment, how al
 
 Owners should be assigned before a production pilot.
 
+## Pilot alert configuration
+
+Configure the external scheduler to run `node scripts/ops/check-health.mjs`
+from a separate host every minute. It checks the public URL without credentials.
+Require a successful heartbeat from the scheduler itself. Alert on three
+consecutive failures or three missing heartbeats, deduplicate by environment
+and condition, and resolve after two successful samples. Send a recovery
+notice to the same incident. Record the on-call deputy and escalate to them
+if there is no acknowledgement within ten minutes.
+
+| Signal | Initial pilot rule | Response |
+|---|---|---|
+| Service unavailable, suspected access issue | Three failed probes or any credible access concern | SEV1, suspend onboarding immediately |
+| Backup, deployment, audit | Missed job, age beyond approved RPO, failed release or audit write | Page operations immediately, hold releases |
+| Certificate or storage | Less than 30 days remaining or disk at 80% | Warn operations, confirm renewal or rotation |
+| PM2, API and exports | Repeated restarts, rising memory, persistent 5xx or failed downloads | SEV2, compare to previous deployment and request volume |
+| Authentication and latency | Sustained failed sign-in spike or rising p95 over 15 minutes | Check identity provider and recent release. Escalate unexplained access issues immediately |
+
+Before enablement run `node --test scripts/ops/check-health.checks.mjs`.
+Then route a separate staging monitor to a controlled failing health fixture
+for three intervals and restore it for two. Do not stop production services.
+Record UTC failure, page delivery, acknowledgement and recovery times,
+responder, backup alert test and evidence reference privately. Until delivery
+is proven, alerts are **not verified**. Disable the new check only after
+restoring equivalent coverage.
+
+Name a log custodian. Confirm PM2 and Nginx rotate under a single owner each,
+with restricted filesystem access, an approved retention period and a verified
+post-rotation write. Retain route templates, outcome categories and request
+IDs only. Exclude query strings, bodies, headers, evidence, invitation links
+and personal data from telemetry. Verify on synthetic requests before shipping
+logs off-host.
+
 ## Signals To Monitor
 
 | Signal | Why it matters | Suggested check |
@@ -22,7 +55,7 @@ Owners should be assigned before a production pilot.
 | API 4xx spikes | Detects auth, validation, or routing problems | Review by route and role |
 | Auth failures | Detects Clerk/session or user-access issues | Track failed sign-ins and protected-route 401/403 patterns |
 | Report export failures | Detects CSV/PDF/Excel generation problems | Track failed `/api/reports/company/:id/export` requests |
-| Audit logging failures | Detects missing security event records | Search logs for audit recording failures |
+| Audit logging failures | Detects missing security event records | Alert on category `audit_write_failed` for both transactional and best-effort writes |
 | Database connectivity | Detects DB outage or networking issue | Health endpoint database status plus platform DB metrics |
 | Deployment status | Detects failed releases | CI status, deploy logs, and post-deploy smoke checklist |
 | Latency | Detects degradation before hard failures | Track p95 API latency for key routes |

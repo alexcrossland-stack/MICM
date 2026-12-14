@@ -65,7 +65,12 @@ export async function recordAuditEvent(req: any, input: AuditEventInput, transac
       metadata: sanitizeAuditMetadata(input.metadata ?? {}) as Record<string, unknown>,
     });
   } catch (err) {
+    // Driver errors may contain bound values. Emit only the operation and category.
+    req.log?.error({
+      category: "audit_write_failed",
+      eventType: input.eventType,
+      transactional: Boolean(transaction),
+    }, "Failed to record audit event");
     if (transaction) throw err;
-    req.log?.error({ err, eventType: input.eventType }, "Failed to record audit event");
   }
 }
