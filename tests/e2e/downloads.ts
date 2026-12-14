@@ -17,9 +17,13 @@ export async function checkDownloads(page: Page, company: string, cycle: string,
     // MICM currently emits uncompressed PDF streams and stored OOXML entries.
     const text = Buffer.concat(chunks).toString("utf8");
     const checks = ext === "pdf" ? ["%PDF-", "2.0 / 4", "%%EOF"]
-      : ext === "xlsx" ? ["PK\x03\x04", "xl/worksheets/sheet1.xml", '<c r="B4"><v>2</v>']
+      : ext === "xlsx" ? ["PK\x03\x04", "xl/worksheets/sheet1.xml", ">Overall score</t></is></c>"]
       : ["template,section,company_id", "board_ready,domain_findings,", ",2,Weak,2"];
     expect(text.startsWith(checks[0])).toBe(true);
+    if (ext === "xlsx") {
+      // The score moves when new rows are added to the summary. Check its labelled row.
+      expect(text).toMatch(/<c r="A(\d+)" t="inlineStr"><is><t>Overall score<\/t><\/is><\/c><c r="B\1"><v>2<\/v><\/c>/);
+    }
     for (const marker of [...checks, company, cycle, note]) {
       expect(text.includes(marker), ext + " missing " + marker).toBe(true);
     }

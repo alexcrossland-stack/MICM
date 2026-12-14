@@ -8,6 +8,7 @@ function report(format: "csv" | "pdf" | "xlsx") {
     template: "board_ready", templateLabel: "Board-ready report", audience: "company_admin",
     coverSummary: {
       companyId: 1, companyName: "synthetic", latestAssessmentName: "cycle-1234abcd",
+      latestAssessmentId: 7, completionLabel: "2026-01-02T00:00:00.000Z",
       latestOverallScore: 2, completedAssessments: 1, totalAssessments: 1,
       sector: null, openActions: 0, evidenceNotes: 1,
     },
