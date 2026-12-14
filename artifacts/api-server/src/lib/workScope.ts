@@ -1,6 +1,6 @@
 import {
   db, actionsTable, assessmentAssigneesTable, assessmentCyclesTable,
-  scoresTable, usersTable, type Action, type AssessmentCycle, type User,
+  scoresTable, usersTable, type Action, type AssessmentCycle, type QuestionDatabase, type User,
 } from "@workspace/db";
 import { and, eq, inArray, isNull, or } from "drizzle-orm";
 
@@ -62,8 +62,8 @@ export function scoreScope(cycle: AssessmentCycle, viewer?: User) {
   return and(eq(scoresTable.assessmentId, cycle.id), inArray(scoresTable.userId, participantIds(cycle, viewer)));
 }
 
-export function visibleAssignments(cycle: AssessmentCycle, viewer: User) {
-  return db.select().from(assessmentAssigneesTable).where(and(
+export function visibleAssignments(cycle: AssessmentCycle, viewer: User, store: QuestionDatabase = db) {
+  return store.select().from(assessmentAssigneesTable).where(and(
     eq(assessmentAssigneesTable.assessmentId, cycle.id),
     inArray(assessmentAssigneesTable.userId, participantIds(cycle, viewer)),
   ));

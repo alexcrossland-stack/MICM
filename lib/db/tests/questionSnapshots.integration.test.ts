@@ -85,6 +85,7 @@ describe.skipIf(!url)(
     });
 
     it("preserves legacy answers/evidence and backfills every assessment idempotently", async () => {
+      expect((await pool.query("SELECT completed_at FROM assessment_cycles WHERE id=1")).rows[0].completed_at).toBeNull();
       expect(
         (await pool.query("SELECT count(*)::int n FROM assessment_questions"))
           .rows[0].n,
@@ -284,6 +285,60 @@ describe.skipIf(!url)(
       expect(after.canEdit ? count === 0 : count === 1).toBe(true);
     });
 
+    it("serializes concurrent participant saves without replacing answers, evidence or completion records", async () => {
+      const revision = await request(app).post("/api/assessments/1/revisions")
+        .send({ name: "QA TEST - Participants", expectedQuestionsVersion: 1 }).expect(201);
+      const assessmentId = revision.body.id;
+      const path = `/api/assessments/${assessmentId}`;
+      const { questions, version } = (await request(app).get(`${path}/questions`).expect(200)).body;
+      const status = (status: string) => request(app).patch(path).send({ status, expectedQuestionsVersion: version });
+      const assign = (userIds: number[]) => request(app).post(`${path}/assign`).send({ userIds });
+      const score = (items: { id: number }[]) => request(app).post("/api/scores").send({
+        assessmentId, questionsVersion: version,
+        scores: items.map(q => ({ assessmentQuestionId: q.id, score: 0 })),
+      });
+      const rows = async (table: "assessment_questions" | "scores" | "criterion_notes" | "assessment_assignees") =>
+        (await pool.query(`SELECT * FROM ${table} WHERE assessment_id=$1 ORDER BY id`, [assessmentId])).rows;
+
+      await status("active").expect(200);
+      await score([questions[0]]).expect(200);
+      await request(app).post("/api/assessment-criterion-notes").send({
+        assessmentId, questionsVersion: version, assessmentQuestionId: questions[0].id, note: "QA participant evidence",
+      }).expect(201);
+      const snapshots = await rows("assessment_questions");
+      const evidence = await rows("criterion_notes");
+      const original = await rows("scores");
+      const saves = await Promise.all([assign([1, 2]), assign([2])]);
+      for (const saved of saves) {
+        expect(saved.status, saved.text).toBe(200);
+        expect(saved.body.assignedUserIds.sort()).toEqual([1, 2]);
+      }
+      expect(await rows("scores")).toEqual(original);
+      await status("completed").expect(400);
+      await score(questions.slice(1)).expect(200);
+      const [completed] = (await rows("assessment_assignees")).filter(row => row.user_id === 1);
+      expect(completed.completed_at).toBeInstanceOf(Date);
+      await assign([]).expect(200);
+      expect(await rows("assessment_assignees")).toEqual([completed]);
+      await assign([2]).expect(200);
+      try {
+        auth.userId = "qa-question-user";
+        await score(questions).expect(200);
+      } finally {
+        auth.userId = "qa-question-super";
+      }
+      const participants = await rows("assessment_assignees");
+      await assign([]).expect(409);
+      expect(await rows("assessment_assignees")).toEqual(participants);
+      const result = await status("completed").expect(200);
+      expect(result.body.completedUserIds.sort()).toEqual([1, 2]);
+      expect(result.body.companyId).toBe(1);
+      await assign([1, 2]).expect(409);
+      expect(await rows("assessment_questions")).toEqual(snapshots);
+      expect(await rows("criterion_notes")).toEqual(evidence);
+      expect(await rows("scores")).toEqual(expect.arrayContaining(original));
+    });
+
     it("serializes activation against edits and prevents changes after activation", async () => {
       const set = await request(app).get("/api/assessments/2/questions");
       const requests = await Promise.all([
@@ -319,6 +374,32 @@ describe.skipIf(!url)(
           questions: latest.body.questions.map(input),
         })
         .expect(409);
+    });
+
+    it("records one completion timestamp and one audit event for racing requests", async () => {
+      const { body: cycle } = await request(app).post("/api/assessments")
+        .send({ companyId: 1, name: "QA TEST - completion" }).expect(201);
+      const path = `/api/assessments/${cycle.id}`;
+      const { body: set } = await request(app).get(path + "/questions").expect(200);
+      const transition = (status: string) => request(app).patch(path)
+        .send({ status, expectedQuestionsVersion: set.version });
+      await transition("active").expect(200);
+      await request(app).post("/api/scores").send({
+        assessmentId: cycle.id, questionsVersion: set.version,
+        scores: set.questions.filter((q: any) => q.isIncluded)
+          .map((q: any) => ({ assessmentQuestionId: q.id, score: 0 })),
+      }).expect(200);
+      const results = await Promise.all([transition("completed"), transition("completed")]);
+      const date = results[0].body.completedAt;
+      expect(Date.parse(date)).toBeGreaterThan(0);
+      for (const r of results) {
+        expect(r.status).toBe(200);
+        expect(r.body.completedAt).toBe(date);
+      }
+      const events = await pool.query(`SELECT * FROM audit_logs WHERE target_id=$1
+        AND event_type='assessment.status_changed' AND metadata->>'nextStatus'='completed'`, [String(cycle.id)]);
+      expect(events.rowCount).toBe(1);
+      expect(events.rows[0].created_at.toISOString()).toBe(date);
     });
   },
 );

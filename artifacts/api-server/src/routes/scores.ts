@@ -80,6 +80,7 @@ router.post("/scores", requireAuth, questionRoute(async (req: any, res): Promise
     if (currentUser.role !== "super_admin") {
       throw new QuestionError(403, "Forbidden");
     }
+    if (!resolved.length) return [];
     [assignee] = await tx.insert(assessmentAssigneesTable).values({
       assessmentId,
       userId: currentUser.id,
