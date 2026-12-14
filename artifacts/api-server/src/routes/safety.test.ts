@@ -432,6 +432,7 @@ const mock = vi.hoisted(() => {
         .filter((row) => matches(row, this.predicate))
         .map((row) => {
           Object.assign(row, this.updates, { updatedAt: cloneDate(now) });
+          if (row.completedAt?.text === "transaction_timestamp()") row.completedAt = cloneDate(now);
           return row;
         });
       return this.updatedRows;
@@ -1483,6 +1484,7 @@ describe("assessment lifecycle", () => {
       .send({ companyId: 1, name: "Lifecycle Assessment", description: "Safety test" });
     expect(createResponse.status).toBe(201);
     expect(createResponse.body.status).toBe("draft");
+    expect(createResponse.body.completedAt).toBeNull();
     const assessmentId = createResponse.body.id;
 
     await request(app).post(`/api/assessments/${assessmentId}/assign`).send({ userIds: [3] }).expect(200);
@@ -1536,11 +1538,15 @@ describe("assessment lifecycle", () => {
 
     const afterCompleteScores = await request(app).get(`/api/assessments/${assessmentId}`);
     expect(afterCompleteScores.body.completedUserIds).toEqual([3]);
+    expect(afterCompleteScores.body.completedAt).toBeNull();
 
     signInAs("clerk-admin-a");
     const completeResponse = await request(app).patch(`/api/assessments/${assessmentId}`).send({ status: "completed" });
     expect(completeResponse.status).toBe(200);
     expect(completeResponse.body.status).toBe("completed");
+    expect(Date.parse(completeResponse.body.completedAt)).toBeGreaterThan(0);
+    const renamed = await request(app).patch(`/api/assessments/${assessmentId}`).send({ name: "Retitled" }).expect(200);
+    expect(renamed.body.completedAt).toBe(completeResponse.body.completedAt);
 
     signInAs("clerk-user-a");
     expect(
