@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db, loadAssessmentQuestions, questionSetSignature } from "@workspace/db";
-import { usersTable, companiesTable, assessmentCyclesTable, actionsTable, scoresTable, criteriaTable, categoriesTable, domainsTable, assessmentAssigneesTable, criterionNotesTable } from "@workspace/db";
-import { eq, and, count, sql, inArray } from "drizzle-orm";
+import { usersTable, companiesTable, assessmentCyclesTable, actionsTable, scoresTable, domainsTable, type User, type AssessmentCycle } from "@workspace/db";
+import { eq, and, count, sql } from "drizzle-orm";
 import {
   GetCompanyReportResponse,
   GetCompanyReportExportParams,
@@ -20,7 +20,8 @@ import {
   type ReportAudience,
   type ReportTemplate,
 } from "../lib/reportComposition";
-import { formatCriterionNote } from "../lib/criterionNotes";
+import { scoreScope, visibleAssignments, visibleActionLinks } from "../lib/workScope";
+import { listVisibleNotes } from "../lib/criterionNotes";
 import { recordAuditEvent } from "../lib/audit";
 import { questionScoreContext, questionSetPayload } from "../lib/assessmentQuestions";
 import { COMPANY_CHALLENGE_OPTIONS, normalizeCompanyChallenges, normalizeStakeholderEngagement } from "../lib/companyInfo";
@@ -39,10 +40,10 @@ function formatCompany(c: any) {
   };
 }
 
-async function getDomainScoresForCycle(cycleId: number) {
-  const scoreContext = await questionScoreContext(cycleId);
+async function getDomainScoresForCycle(cycle: AssessmentCycle) {
+  const scoreContext = await questionScoreContext(cycle.id);
   const allDomains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
-  const scores = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, cycleId));
+  const scores = await db.select().from(scoresTable).where(scoreScope(cycle));
 
 
   const domainMap: Record<number, number[]> = {};
@@ -72,23 +73,17 @@ async function getCompanyReportAccess(req: any, companyId: number) {
   return currentUser;
 }
 
-async function buildCompanyReport(companyId: number) {
+async function buildCompanyReport(companyId: number, actor: User) {
   const [company] = await db.select().from(companiesTable).where(eq(companiesTable.id, companyId));
   if (!company) return null;
 
   const assessmentCycles = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, companyId)).orderBy(assessmentCyclesTable.createdAt);
   const companyActions = await db.select().from(actionsTable).where(eq(actionsTable.companyId, companyId));
-  const companyNotes = await db.select().from(criterionNotesTable).where(eq(criterionNotesTable.companyId, companyId));
-  const noteAuthorIds = [...new Set(companyNotes.map((note: any) => note.authorUserId))];
-  const noteAuthors = noteAuthorIds.length > 0
-    ? await db.select().from(usersTable).where(inArray(usersTable.id, noteAuthorIds))
-    : [];
-  const noteAuthorById = new Map(noteAuthors.map((author: any) => [author.id, author]));
   const companyQuestions = (await Promise.all(assessmentCycles.map(cycle => loadAssessmentQuestions(db, cycle.id)))).flat();
-  const notesFormatted = companyNotes.map((note: any) => formatCriterionNote(note, noteAuthorById.get(note.authorUserId), companyQuestions.find(q => q.id === note.assessmentQuestionId)));
+  const notesFormatted = await listVisibleNotes(companyId, assessmentCycles.map(c => c.id), actor, companyQuestions);
 
   const cyclesFormatted = await Promise.all(assessmentCycles.map(async (cycle: any) => {
-    const assignees = await db.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, cycle.id));
+    const assignees = await visibleAssignments(cycle, actor);
     return {
       id: cycle.id, companyId: cycle.companyId, name: cycle.name, description: cycle.description,
       status: cycle.status,
@@ -103,7 +98,7 @@ async function buildCompanyReport(companyId: number) {
   }));
 
   const progressCycles = await Promise.all(assessmentCycles.map(async (cycle: any) => {
-    const domainScores = await getDomainScoresForCycle(cycle.id);
+    const domainScores = await getDomainScoresForCycle(cycle);
     const validScores = domainScores.filter(d => d.score != null).map(d => d.score as number);
     const overallScore = validScores.length > 0 ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length * 100) / 100 : null;
     return {
@@ -116,7 +111,7 @@ async function buildCompanyReport(companyId: number) {
     };
   }));
 
-  const actionsFormatted = companyActions.map((a: any) => ({
+  const actionsFormatted = (await visibleActionLinks(actor, companyActions)).map((a: any) => ({
     id: a.id, companyId: a.companyId, assessmentId: a.assessmentId, domainId: a.domainId,
     title: a.title, description: a.description, status: a.status, priority: a.priority,
     assignedUserId: a.assignedUserId,
@@ -130,7 +125,7 @@ async function buildCompanyReport(companyId: number) {
   const completedCycles = assessmentCycles.filter((c: any) => c.status === "completed");
   if (completedCycles.length > 0) {
     const latestCycle = completedCycles[completedCycles.length - 1];
-    const domainScores = await getDomainScoresForCycle(latestCycle.id);
+    const domainScores = await getDomainScoresForCycle(latestCycle);
     latestResults = {
       assessmentId: latestCycle.id,
       assessmentName: latestCycle.name,
@@ -156,12 +151,13 @@ router.get("/reports/company/:id", requireAuth, async (req: any, res): Promise<v
   const params = GetCompanyReportParams.safeParse(req.params);
   if (!params.success) { res.status(400).json({ error: params.error.message }); return; }
 
-  if (!(await getCompanyReportAccess(req, params.data.id))) {
+  const currentUser = await getCompanyReportAccess(req, params.data.id);
+  if (!currentUser) {
     res.status(403).json({ error: "Forbidden" });
     return;
   }
 
-  const report = await buildCompanyReport(params.data.id);
+  const report = await buildCompanyReport(params.data.id, currentUser);
   if (!report) { res.status(404).json({ error: "Company not found" }); return; }
 
   res.json(report);
@@ -185,7 +181,7 @@ router.get("/reports/company/:id/export", requireAuth, async (req: any, res): Pr
     return;
   }
 
-  const report = await buildCompanyReport(params.data.id);
+  const report = await buildCompanyReport(params.data.id, currentUser);
   if (!report) { res.status(404).json({ error: "Company not found" }); return; }
 
   const audience: ReportAudience = currentUser.role === "super_admin" ? "super_admin" : "company_admin";
@@ -255,7 +251,7 @@ router.get("/reports/cross-company-radar", requireAuth, async (req: any, res): P
       (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
     )[0];
 
-    const scores = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, latestCycle.id));
+    const scores = await db.select().from(scoresTable).where(scoreScope(latestCycle));
     const scoreContext = await questionScoreContext(latestCycle.id);
 
     const domainMap: Record<number, number[]> = {};
@@ -301,7 +297,7 @@ router.get("/reports/superadmin", requireAuth, async (req: any, res): Promise<vo
     let latestOverallScore = null;
     let domainScores: any[] = [];
     if (cycles.length > 0) {
-      domainScores = await getDomainScoresForCycle(cycles[cycles.length - 1].id);
+      domainScores = await getDomainScoresForCycle(cycles[cycles.length - 1]);
       const valid = domainScores.filter(d => d.score != null).map(d => d.score as number);
       latestOverallScore = valid.length > 0 ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length * 100) / 100 : null;
     }

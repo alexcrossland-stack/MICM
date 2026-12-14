@@ -344,11 +344,11 @@ paths:
               schema:
                 type: array
                 items:
-                  $ref: "#/components/schemas/Invitation"
+                  $ref: "#/components/schemas/InvitationSummary"
     post:
       operationId: createInvitation
       tags: [invitations]
-      summary: Invite a user or company
+      summary: Create a seven-day invitation and return its token once
       requestBody:
         required: true
         content:
@@ -361,13 +361,33 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Invitation"
+                $ref: "#/components/schemas/CreatedInvitation"
+
+  /invitations/{id}/cancel:
+    post:
+      operationId: cancelInvitation
+      tags: [invitations]
+      summary: Cancel a pending invitation
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Cancelled invitation with expired status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InvitationSummary"
 
   /invitations/accept:
     post:
       operationId: acceptInvitation
       tags: [invitations]
-      summary: Accept an invitation by token
+      summary: Join with a single-use token as its verified recipient
       requestBody:
         required: true
         content:
@@ -1511,7 +1531,7 @@ components:
 
     # ─── Invitation ──────────────────────────────────────────────────────────────
 
-    Invitation:
+    InvitationSummary:
       type: object
       properties:
         id:
@@ -1523,8 +1543,6 @@ components:
           enum: [super_admin, company_admin, company_user]
         companyId:
           type: ["integer", "null"]
-        token:
-          type: string
         status:
           type: string
           enum: [pending, accepted, expired]
@@ -1536,16 +1554,25 @@ components:
         - id
         - email
         - role
-        - token
         - status
         - createdAt
         - expiresAt
+
+    CreatedInvitation:
+      allOf:
+        - $ref: "#/components/schemas/InvitationSummary"
+        - type: object
+          properties:
+            token:
+              type: string
+          required: [token]
 
     CreateInvitationBody:
       type: object
       properties:
         email:
           type: string
+          format: email
         role:
           type: string
           enum: [super_admin, company_admin, company_user]
@@ -1560,6 +1587,7 @@ components:
       properties:
         token:
           type: string
+          pattern: '^[a-f0-9]{64}$'
       required:
         - token
 

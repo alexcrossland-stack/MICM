@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useCurrentUser } from "@/hooks/useAuth";
 import { companyScopedPath, useSelectedCompany } from "@/hooks/useSelectedCompany";
-import { getListAssessmentsQueryKey, useListAssessments, useCreateAssessment, useListCompanies } from "@workspace/api-client-react";
+import { getGetCompanyDashboardQueryKey, getGetSuperAdminReportQueryKey, getListAssessmentsQueryKey, useListAssessments, useCreateAssessment, useListCompanies } from "@workspace/api-client-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Link } from "wouter";
@@ -22,7 +22,7 @@ const statusConfig: Record<string, { label: string; className: string }> = {
 };
 
 export default function AssessmentsPage() {
-  const { isSuperAdmin, isCompanyAdmin, userId } = useCurrentUser();
+  const { isSuperAdmin, isCompanyAdmin, isCompanyUser, userId } = useCurrentUser();
   const { targetCompanyId, selectedCompanyId, setSelectedCompanyId } = useSelectedCompany();
   const [createOpen, setCreateOpen] = useState(false);
   const [form, setForm] = useState({ name: "", description: "", startDate: "", endDate: "" });
@@ -30,11 +30,14 @@ export default function AssessmentsPage() {
   const { toast } = useToast();
 
   const { data: companies } = useListCompanies({ isActive: true }, { query: { enabled: isSuperAdmin } as any });
-  const { data: assessments, isLoading } = useListAssessments(
+  const { data: cycles, isLoading } = useListAssessments(
     targetCompanyId ? { companyId: targetCompanyId } : {},
     { query: { enabled: !isSuperAdmin || !!targetCompanyId } as any }
   );
 
+  const assessments = isCompanyUser
+    ? cycles?.filter(cycle => userId != null && cycle.assignedUserIds.includes(userId))
+    : cycles;
   const { mutateAsync: createAssessment, isPending } = useCreateAssessment();
 
   async function handleCreate() {
@@ -49,7 +52,11 @@ export default function AssessmentsPage() {
           endDate: form.endDate || undefined,
         },
       });
-      await qc.invalidateQueries({ queryKey: getListAssessmentsQueryKey() });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: getListAssessmentsQueryKey() }),
+        qc.invalidateQueries({ queryKey: getGetCompanyDashboardQueryKey(targetCompanyId), refetchType: "all" }),
+        qc.invalidateQueries({ queryKey: getGetSuperAdminReportQueryKey() }),
+      ]);
       setCreateOpen(false);
       setForm({ name: "", description: "", startDate: "", endDate: "" });
       toast({ title: "Assessment created" });
@@ -65,7 +72,7 @@ export default function AssessmentsPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold">Assessments</h1>
-          <p className="text-muted-foreground text-sm mt-1">Manage and take maturity assessments</p>
+          <p className="text-muted-foreground text-sm mt-1">{isCompanyUser ? "Assessments assigned to you" : "Manage and take maturity assessments"}</p>
         </div>
         {(isCompanyAdmin || isSuperAdmin) && targetCompanyId && (
           <Button onClick={() => setCreateOpen(true)} className="gap-2">
@@ -107,7 +114,7 @@ export default function AssessmentsPage() {
         <Card className="border-card-border border-dashed">
           <CardContent className="flex flex-col items-center justify-center py-12 gap-3">
             <ClipboardList className="w-10 h-10 text-muted-foreground" />
-            <p className="text-muted-foreground text-sm">No assessments yet</p>
+            <p className="text-muted-foreground text-sm">{isCompanyUser ? "No assessments assigned to you" : "No assessments yet"}</p>
             {(isCompanyAdmin || isSuperAdmin) && targetCompanyId && (
               <Button onClick={() => setCreateOpen(true)} size="sm">Create first assessment</Button>
             )}
@@ -138,7 +145,7 @@ export default function AssessmentsPage() {
                       {a.description && <p className="text-xs text-muted-foreground mt-1 truncate">{a.description}</p>}
                       <div className="flex items-center gap-4 mt-2 text-xs text-muted-foreground">
                         {a.startDate && <span className="flex items-center gap-1"><Calendar className="w-3 h-3" />{format(new Date(a.startDate), "d MMM yyyy")}</span>}
-                        <span className="flex items-center gap-1"><Users className="w-3 h-3" />{a.assignedUserIds?.length ?? 0} assigned</span>
+                        {!isCompanyUser && <span className="flex items-center gap-1"><Users className="w-3 h-3" />{a.assignedUserIds?.length ?? 0} assigned</span>}
                       </div>
                     </div>
                     <div className="flex items-center gap-2 flex-shrink-0">
