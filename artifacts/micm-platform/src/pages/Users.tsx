@@ -3,16 +3,16 @@ import { useCurrentUser } from "@/hooks/useAuth";
 import { useSelectedCompany } from "@/hooks/useSelectedCompany";
 import { invitationLink } from "@/lib/invitationFlow";
 import { getListInvitationsQueryKey, useCancelInvitation } from "@workspace/api-client-react";
-import { useListUsers, useUpdateUser, useTriggerUserPasswordReset, useCreateInvitation, useListInvitations, useListCompanies } from "@workspace/api-client-react";
+import { useListUsers, useUpdateUser, useCreateInvitation, useListInvitations, useListCompanies } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/hooks/use-toast";
-import { Plus, Mail, Copy, Check, UserCheck, Pencil, RotateCcw, ShieldCheck, Archive } from "lucide-react";
+import { Plus, Mail, Copy, Check, UserCheck, Pencil, RotateCcw, ShieldCheck, Archive, KeyRound } from "lucide-react";
 import { format } from "date-fns";
 
 const roleConfig: Record<string, string> = {
@@ -27,7 +27,7 @@ const roleLabel: Record<string, string> = {
 };
 
 export default function UsersPage() {
-  const { companyId, isSuperAdmin, isCompanyAdmin } = useCurrentUser();
+  const { userId, companyId, isSuperAdmin, isCompanyAdmin } = useCurrentUser();
   const { targetCompanyId, selectedCompanyId, setSelectedCompanyId } = useSelectedCompany();
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -67,7 +67,6 @@ export default function UsersPage() {
     || isPending
     || (isSuperAdmin && !isInvitingSuperAdmin && !(inviteForm.companyId || selectedCompanyId));
   const { mutateAsync: updateUser, isPending: updatingUser } = useUpdateUser();
-  const { mutateAsync: triggerPasswordReset, isPending: resettingPassword } = useTriggerUserPasswordReset();
 
   async function handleInvite() {
     if (!inviteForm.email) return;
@@ -129,15 +128,22 @@ export default function UsersPage() {
 
   async function handleSaveUser() {
     if (!editUser) return;
+    const nextCompanyId = editForm.role === "super_admin" ? null : Number(editForm.companyId);
+    const changingAccess = isSuperAdmin &&
+      (editForm.role !== editUser.role || nextCompanyId !== editUser.companyId);
+    if (changingAccess) {
+      const scope = nextCompanyId === null ? "all companies" : companies?.find(c => c.id === nextCompanyId)?.name;
+      if (!scope || !confirm(`Change ${editUser.email} to ${roleLabel[editForm.role]} for ${scope}?`)) return;
+    }
     try {
       await updateUser({
         id: editUser.id,
         data: {
           firstName: editForm.firstName || null,
           lastName: editForm.lastName || null,
-          ...(isSuperAdmin ? {
+          ...(changingAccess ? {
             role: editForm.role as "super_admin" | "company_admin" | "company_user",
-            companyId: editForm.role === "super_admin" ? null : Number(editForm.companyId),
+            companyId: nextCompanyId,
           } : {}),
         },
       });
@@ -165,13 +171,13 @@ export default function UsersPage() {
     }
   }
 
-  async function handlePasswordReset(user: any) {
-    if (!confirm(`Send a Clerk-managed password setup/reset email to ${user.email}?`)) return;
+  async function copySignInLink() {
+    const base = (import.meta.env.BASE_URL ?? "/").replace(/\/$/, "");
     try {
-      await triggerPasswordReset({ id: user.id });
-      toast({ title: "Password setup email requested" });
-    } catch (e: any) {
-      toast({ title: "Error", description: e.message, variant: "destructive" });
+      await navigator.clipboard.writeText(`${window.location.origin}${base}/sign-in`);
+      toast({ title: "Sign-in link copied" });
+    } catch {
+      toast({ title: "Clipboard unavailable", variant: "destructive" });
     }
   }
 
@@ -179,13 +185,33 @@ export default function UsersPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Users</h1>
           <p className="text-muted-foreground text-sm mt-1">Manage team members and invitations</p>
         </div>
         {canManage && (
-          <Button onClick={() => setInviteOpen(true)} className="gap-2"><Plus className="w-4 h-4" />Invite User</Button>
+          <div className="flex flex-wrap gap-2">
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button variant="outline" className="gap-2"><KeyRound className="w-4 h-4" />Recover existing account</Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Recover existing account</DialogTitle>
+                  <DialogDescription>
+                    Share the sign-in link with the member. They should enter their existing email and
+                    choose Forgot password in Clerk, or use their original sign-in provider.
+                  </DialogDescription>
+                </DialogHeader>
+                <p className="text-sm">Recovery does not reactivate an archived account. Do not create another invitation or ask for a verification code.</p>
+                <DialogFooter>
+                  <Button onClick={copySignInLink} className="gap-2"><Copy className="w-4 h-4" />Copy sign-in link</Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+            <Button onClick={() => setInviteOpen(true)} className="gap-2"><Plus className="w-4 h-4" />Invite new user</Button>
+          </div>
         )}
       </div>
 
@@ -248,13 +274,12 @@ export default function UsersPage() {
                         <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => openEditUser(u)}>
                           <Pencil className="w-3.5 h-3.5" />
                         </Button>
-                        <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => handlePasswordReset(u)} disabled={resettingPassword}>
-                          <RotateCcw className="w-3.5 h-3.5" />
-                        </Button>
-                        <Button variant={u.isActive ? "destructive" : "outline"} size="sm" onClick={() => handleToggleActive(u)} className="gap-1">
-                          {u.isActive ? <Archive className="w-3 h-3" /> : <RotateCcw className="w-3 h-3" />}
-                          {u.isActive ? "Archive" : "Reactivate"}
-                        </Button>
+                        {u.id !== userId && (
+                          <Button variant={u.isActive ? "destructive" : "outline"} size="sm" onClick={() => handleToggleActive(u)} className="gap-1">
+                            {u.isActive ? <Archive className="w-3 h-3" /> : <RotateCcw className="w-3 h-3" />}
+                            {u.isActive ? "Archive" : "Reactivate"}
+                          </Button>
+                        )}
                       </>
                     )}
                   </div>
@@ -312,7 +337,7 @@ export default function UsersPage() {
           </DialogContent>
         ) : (
         <DialogContent>
-          <DialogHeader><DialogTitle>Invite Team Member</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>Invite new user</DialogTitle></DialogHeader>
           <div className="space-y-3">
             <div>
               <Label>Email</Label>

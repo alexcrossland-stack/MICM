@@ -88,6 +88,7 @@ async function buildCompanyReport(companyId: number, actor: User) {
     return {
       id: cycle.id, companyId: cycle.companyId, name: cycle.name, description: cycle.description,
       status: cycle.status,
+      completedAt: cycle.completedAt?.toISOString() ?? null,
       startDate: cycle.startDate instanceof Date ? cycle.startDate.toISOString() : cycle.startDate,
       endDate: cycle.endDate instanceof Date ? cycle.endDate.toISOString() : cycle.endDate,
       assignedUserIds: assignees.map((a: any) => a.userId),

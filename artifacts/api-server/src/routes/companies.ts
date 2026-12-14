@@ -20,7 +20,7 @@ import {
 } from "@workspace/api-zod";
 import { actionScope, cycleScope, scoreScope } from "../lib/workScope";
 import { requireAuth } from "./auth";
-import { CompanyAccessError, companyWrite, lockActor, lockCompany, type CompanyTx } from "../lib/companyAccess";
+import { CompanyAccessError, companyWrite, lockMembers, lockCompany, type CompanyTx } from "../lib/companyAccess";
 import { recordAuditEvent } from "../lib/audit";
 import {
   companyChallengeDiff,
@@ -277,7 +277,7 @@ router.patch("/companies/:id", requireAuth, async (req: any, res): Promise<void>
 
   await companyWrite(req, res, async tx => {
     const existingCompany = await lockCompany(tx, params.data.id, true);
-    await lockActor(tx, currentUser);
+    await lockMembers(tx, currentUser);
     if (!existingCompany.isActive && !(updates.isActive === true && Object.keys(updates).length === 1)) {
       throw new CompanyAccessError(409, "Archived companies can only be reactivated", "COMPANY_ARCHIVED");
     }
@@ -395,7 +395,18 @@ router.post("/companies/:id/cleanup", requireAuth, async (req: any, res): Promis
 
   await companyWrite(req, res, async tx => {
     const company = await lockCompany(tx, params.data.id, true);
-    await lockActor(tx, currentUser);
+    const activeMembers = and(
+      eq(usersTable.companyId, company.id), eq(usersTable.isActive, true),
+      inArray(usersTable.role, ["company_admin", "company_user"]),
+    );
+    if (parsed.data.dryRun === true) {
+      await lockMembers(tx, currentUser);
+    } else {
+      // Take UPDATE's normal table lock before row locks, avoiding a lock
+      // upgrade while another transaction holds SHARE on the users table.
+      await tx.execute(sql`LOCK TABLE ${usersTable} IN ROW EXCLUSIVE MODE`);
+      await lockMembers(tx, currentUser, activeMembers, "update");
+    }
     if (parsed.data.confirmCompanyName.trim() !== company.name) {
       throw new CompanyAccessError(400, "Company name confirmation does not match");
     }
@@ -412,7 +423,7 @@ router.post("/companies/:id/cleanup", requireAuth, async (req: any, res): Promis
       await tx.update(companiesTable).set({ isActive: false }).where(eq(companiesTable.id, company.id));
     }
     const deactivated = await tx.update(usersTable).set({ isActive: false })
-      .where(and(eq(usersTable.companyId, company.id), eq(usersTable.isActive, true)))
+      .where(activeMembers)
       .returning({ id: usersTable.id });
     const usersDeactivated = deactivated.length;
     const invitationsExpired = await expireInvitations(tx, company.id);

@@ -2,7 +2,7 @@ import { Router, type IRouter } from "express";
 import { db, createQuestionSnapshot, loadAssessmentQuestions, questionTree, type QuestionDatabase } from "@workspace/db";
 import { activeCompanyIds, lockActiveScope } from "../lib/companyAccess";
 import { usersTable, assessmentCyclesTable, assessmentAssigneesTable, scoresTable, domainsTable, type User, type AssessmentCycle } from "@workspace/db";
-import { eq, and, inArray } from "drizzle-orm";
+import { eq, and, inArray, sql } from "drizzle-orm";
 import {
   ListAssessmentsResponse,
   CreateAssessmentBody,
@@ -47,6 +47,7 @@ async function buildAssessmentCycle(cycle: AssessmentCycle, actor: User, store: 
     name: cycle.name,
     description: cycle.description,
     status: cycle.status,
+    completedAt: cycle.completedAt?.toISOString() ?? null,
     questionsVersion: cycle.questionsVersion,
     startDate: cycle.startDate instanceof Date ? cycle.startDate.toISOString() : cycle.startDate,
     endDate: cycle.endDate instanceof Date ? cycle.endDate.toISOString() : cycle.endDate,
@@ -235,6 +236,9 @@ router.patch("/assessments/:id", requireAuth, questionRoute(async (req: any, res
       if (existingCycle.status !== "active") throw new QuestionError(400, "Activate the assessment before completion");
       const missingSections = await getMissingScoreSections(existingCycle, currentUser, tx);
       if (missingSections.length) return { missingSections };
+      // The cycle is locked above. Metadata edits and idempotent retries must
+      // never change the point at which this result became final.
+      updates.completedAt = sql`transaction_timestamp()`;
     }
   }
   const [cycle] = await tx.update(assessmentCyclesTable).set(updates).where(eq(assessmentCyclesTable.id, params.data.id)).returning();
@@ -275,7 +279,7 @@ router.post("/assessments/:id/assign", requireAuth, questionRoute(async (req: an
 
   const result = await db.transaction(async tx => {
     const [record] = await tx.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, params.data.id)).for("update");
-    const cycle = await authorizeQuestions(tx, record, currentUser, true);
+    const cycle = await authorizeQuestions(tx, record, currentUser);
     if (cycle.status === "completed") throw new QuestionError(409, "Completed assessment participants cannot be changed");
 
     const existing = await tx.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, cycle.id));
@@ -287,10 +291,7 @@ router.post("/assessments/:id/assign", requireAuth, questionRoute(async (req: an
 
     // Retained rows need no revalidation. Only scoring can enrol a global user.
     const changedIds = [...added, ...omitted.map(a => a.userId)];
-    const changedUsers = changedIds.length ? await tx.select({
-      id: usersTable.id, role: usersTable.role, companyId: usersTable.companyId, isActive: usersTable.isActive,
-    }).from(usersTable).where(inArray(usersTable.id, changedIds)).for("share") : [];
-    const byId = new Map(changedUsers.map(user => [user.id, user]));
+    const byId = await lockActiveScope(tx, cycle.companyId, currentUser, changedIds);
     for (const id of added) {
       const user = byId.get(id);
       if (!user?.isActive || user.companyId !== cycle.companyId || user.role === "super_admin") {

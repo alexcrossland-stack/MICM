@@ -1,0 +1,1 @@
+ALTER TABLE "assessment_cycles" ADD COLUMN "completed_at" timestamp with time zone;

@@ -72,6 +72,7 @@ router.get("/users/me/role", requireIdentity, async (req: any, res): Promise<voi
   const user = req.membership;
 
   if (!user) {
+    // A Clerk sign-in (including recovery) never creates or relinks membership.
     res.status(404).json({ error: "User not found. Please complete onboarding." });
     return;
   }

@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { companiesTable, db, usersTable, type User } from "@workspace/db";
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, type SQL } from "drizzle-orm";
 
 export type CompanyTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Store = Pick<CompanyTx, "select">;
@@ -34,17 +34,24 @@ export async function lockCompany(tx: Store, id: number, exclusive = false) {
   return company;
 }
 
-export async function lockActor(tx: Store, actor: User) {
-  const [current] = await tx.select().from(usersTable).where(eq(usersTable.id, actor.id)).for("share");
+// Lock the actor and affected users in one ordered query, as PATCH /users does.
+// Locking the actor first can invert the order when a participant has a lower ID.
+export async function lockMembers(tx: Store, actor: User, others?: SQL, mode: "share" | "update" = "share") {
+  const members = await tx.select().from(usersTable)
+    .where(others ? or(eq(usersTable.id, actor.id), others) : eq(usersTable.id, actor.id))
+    .orderBy(usersTable.id).for(mode);
+  const byId = new Map(members.map(member => [member.id, member]));
+  const current = byId.get(actor.id);
   if (!current?.isActive || current.clerkUserId !== actor.clerkUserId ||
       current.role !== actor.role || current.companyId !== actor.companyId) {
     throw new CompanyAccessError(403, "Membership changed", "MEMBERSHIP_INACTIVE");
   }
+  return byId;
 }
 
-export async function lockActiveScope(tx: Store, companyId: number, actor: User) {
+export async function lockActiveScope(tx: Store, companyId: number, actor: User, participantIds: number[] = []) {
   await lockCompany(tx, companyId);
-  await lockActor(tx, actor);
+  return lockMembers(tx, actor, participantIds.length ? inArray(usersTable.id, participantIds) : undefined);
 }
 
 export async function companyWrite(req: Request, res: Response, write: (tx: CompanyTx) => Promise<unknown>, status = 200) {

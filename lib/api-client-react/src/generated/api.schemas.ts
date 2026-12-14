@@ -275,27 +275,6 @@ export interface UpdateUserBody {
   isActive?: boolean | null;
 }
 
-export type UserPasswordResetResponseProvider =
-  (typeof UserPasswordResetResponseProvider)[keyof typeof UserPasswordResetResponseProvider];
-
-export const UserPasswordResetResponseProvider = {
-  clerk: "clerk",
-} as const;
-
-export type UserPasswordResetResponseStatus =
-  (typeof UserPasswordResetResponseStatus)[keyof typeof UserPasswordResetResponseStatus];
-
-export const UserPasswordResetResponseStatus = {
-  requested: "requested",
-} as const;
-
-export interface UserPasswordResetResponse {
-  userId: number;
-  email: string;
-  provider: UserPasswordResetResponseProvider;
-  status: UserPasswordResetResponseStatus;
-}
-
 export type InvitationSummaryRole =
   (typeof InvitationSummaryRole)[keyof typeof InvitationSummaryRole];
 
@@ -360,6 +339,11 @@ export const AssessmentCycleStatus = {
 } as const;
 
 export interface AssessmentCycle {
+  /**
+   * Immutable cycle completion time in ISO 8601, or null for unfinished or undated historic cycles.
+   * @nullable
+   */
+  completedAt?: string | null;
   /** @minimum 1 */
   questionsVersion?: number;
   id: number;
