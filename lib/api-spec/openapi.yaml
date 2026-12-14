@@ -309,7 +309,11 @@ paths:
         "403": { description: Membership change not permitted }
         "404": { description: User or company not found in scope }
         "409":
-          description: Self-deactivation, final active Super Admin, unresolved assignments, inactive company or ambiguous membership
+          description: >
+            Self-deactivation, final active Super Admin, inactive company, ambiguous membership
+            or blocked transfer. Company changes, including to or from global access, require
+            no open actions, draft or active assessment assignments, scores or authored notes.
+            Retain accounts with assessment history and use a separate membership.
 
   # ─── Invitations ─────────────────────────────────────────────────────────────
 
