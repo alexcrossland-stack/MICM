@@ -1,6 +1,6 @@
 # Pilot Acceptance Checklist
 
-Use this template to record whether a MICM pilot is accepted for wider rollout. Complete it in staging first, then repeat for production pilot validation using approved pilot accounts.
+Use this template to record whether a MICM pilot is accepted for wider rollout. Run all writes in isolated staging with synthetic fixtures. In production use approved read-only checks unless specific changes are authorised. Never modify customer records to complete this checklist.
 
 ## Pilot Record
 
@@ -132,7 +132,29 @@ Status values:
 
 ## Go / No-Go Signoff
 
-Pilot is accepted only when all required workflow criteria are `Pass` or explicitly `Pass with accepted risk`.
+Complete the [readiness decision](PRODUCTION_READINESS.md#expansion-decision).
+Record the evidence below in a restricted release record, not in Git.
+Every mandatory row requires Pass, a dated owner and an evidence reference
+for the exact candidate SHA. A blank or Not tested means **No-go**. Only
+non-blocking observations can be accepted with a mitigation, owner and expiry.
+
+| Mandatory gate | Environment and expected evidence | Result | Owner, UTC date and reference |
+|---|---|---|---|
+| Membership | Approved roster reconciled, no incompatible pending links | Not tested | |
+| Identity | Controlled inbox, verified invite, cancellation, recovery and logout | Not tested | |
+| Tenant boundaries | Staging A/B, all roles, unassigned peer, direct reads and rejected writes | Not tested | |
+| Archive | Existing sessions denied, disabled accounts stay disabled after reactivation | Not tested | |
+| Work | Super Admin scores before adding participants, missing scores blocked, zero accepted | Not tested | |
+| Historical accuracy | Out-of-order completions and later question edits preserve evidence and expected scores | Not tested | |
+| Downloads | Reconcile CSV, PDF and Excel with independently calculated expected scores | Not tested | |
+| Operations | Restore within objectives, rollback and alert receipt with acknowledgement | Not tested | |
+| Release | CI, public health, UI build and running API agree on candidate, critical dependencies resolved | Not tested | |
+| Governance | Privacy, retention, support hours and incident owners confirmed | Not tested | |
+
+Use separate contexts for each role. Record desktop Chromium, WebKit, keyboard,
+390/768/1280px layout and representative cohort performance. Redact evidence
+before attaching and remove only tagged, isolated fixtures. Do not upload
+browser storage state, traces with personal data or real exports.
 
 | Decision | Owner | Date | Notes |
 |---|---|---|---|
@@ -142,7 +164,7 @@ No-go triggers:
 
 - Role or tenant-isolation failure.
 - Assessment completion failure for assigned users.
-- Report export failure across all formats.
+- Failure of any required export format or an unexpected report value.
 - Demo auth reachable in production pilot validation.
 - No support owner available.
 - Unresolved data-protection concern.

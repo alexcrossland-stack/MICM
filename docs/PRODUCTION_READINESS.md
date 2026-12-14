@@ -140,6 +140,28 @@ an unverified staging boundary blocks expansion. Recheck after every role change
 - [ ] Common troubleshooting notes are documented for login, invitations, assessment access, export downloads, and tenant access concerns.
 - [ ] Escalation process exists for suspected data leak, auth failure, or production outage.
 
+## Expansion decision
+
+Default decision: **Hold additional onboarding** until the
+[pilot acceptance gates](PILOT_ACCEPTANCE_CHECKLIST.md#go--no-go-signoff)
+and launch requirements below are evidenced. The template is not a record
+of completed checks.
+
+1. Pilot owner records the intended roles, company scope and approved
+   participant reconciliation in the restricted release record.
+2. Privacy owner records notice, contact correction, retention, export and
+   deletion procedures for stakeholder contacts, evidence, audit history,
+   downloaded reports and backup copies. Define who may authorise exceptions.
+3. Support owner confirms support hours, named deputy, response targets,
+   escalation and a tested incident route. Release owner records the exact
+   source, CI, rollback, restore, monitoring and live read-only evidence.
+4. Decision owner signs and dates a Go or No-go for one additional company
+   only. Suspend invitations on an access failure, missed recovery objective,
+   unknown version or incorrect report. Re-evaluate if the build changes.
+5. Review the first completed cycle and support feedback before another
+   cohort. General availability requires separate capacity, accessibility,
+   privacy and service-ownership sign-off.
+
 ## Go / No-Go Criteria
 
 Production launch can proceed only when:
