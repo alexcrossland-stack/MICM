@@ -156,15 +156,15 @@ export default function AssessmentDetailPage() {
   const [apiMissingScoreSections, setApiMissingScoreSections] = useState<MissingScoreSection[]>([]);
 
   const { data: assessment, isLoading } = useGetAssessment(id);
-  const { data: radarData } = useGetRadarData({ assessmentId: id });
+  const canManage = isCompanyAdmin || isSuperAdmin;
   const assessmentCompanyId = assessment?.companyId ?? companyId ?? 0;
-  const { data: users } = useListCompanyUsers(assessmentCompanyId, { query: { enabled: !!assessmentCompanyId } as any });
+  const { data: users } = useListCompanyUsers(assessmentCompanyId, { query: { enabled: canManage && !!assessmentCompanyId } as any });
   const { mutateAsync: updateAssessment } = useUpdateAssessment();
   const { mutateAsync: assignAssessment, isPending: assigning } = useAssignAssessment();
   const { mutateAsync: createRevision, isPending: revising } = useCreateAssessmentRevision();
-  const canManage = isCompanyAdmin || isSuperAdmin;
   const isAssigned = userId != null && !!assessment?.assignedUserIds?.includes(userId);
-  const canUseEvidenceNotes = canManage || isAssigned;
+  const canUseEvidenceNotes = !!assessment && (canManage || isAssigned);
+  const { data: radarData } = useGetRadarData({ assessmentId: id }, { query: { enabled: canUseEvidenceNotes } as any });
   const { data: results } = useGetAssessmentResults(id, { query: { enabled: !!assessment && canUseEvidenceNotes } as any });
   const { data: questionSet, isLoading: domainsLoading } = useGetAssessmentQuestions(id, undefined, {
     query: { enabled: canUseEvidenceNotes } as any,
@@ -197,8 +197,10 @@ export default function AssessmentDetailPage() {
     if (!criterionStillExists) setSelectedCriterionId("");
   }, [domains, selectedCriterionId]);
 
-  if (isLoading || !assessment) return <div className="flex items-center justify-center h-40"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" /></div>;
+  if (isLoading) return <div className="flex items-center justify-center h-40"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" /></div>;
 
+  if (!assessment || !canUseEvidenceNotes) return <p role="alert">Assessment unavailable</p>;
+  const visibleScores = results?.userScores.filter(score => canManage || score.userId === userId);
   const isMyCompleted = userId != null && assessment.completedUserIds?.includes(userId);
   const canTakeAssessment = (isSuperAdmin || isAssigned) && !isMyCompleted && assessment.status === "active";
   const displayUsers: any[] = [...(users ?? [])];
@@ -422,7 +424,7 @@ export default function AssessmentDetailPage() {
       )}
 
       {/* Assignees */}
-      <Card className="border-card-border">
+      {canManage && <Card className="border-card-border">
         <CardHeader className="pb-2">
           <CardTitle className="text-base">Participants</CardTitle>
         </CardHeader>
@@ -443,7 +445,7 @@ export default function AssessmentDetailPage() {
             <p className="text-sm text-muted-foreground">No users assigned yet</p>
           )}
         </CardContent>
-      </Card>
+      </Card>}
 
       {/* Radar chart */}
       {radarChartData.length > 0 && (radarData?.series?.length ?? 0) > 0 && (
@@ -480,7 +482,7 @@ export default function AssessmentDetailPage() {
                 <thead>
                   <tr className="border-b border-border bg-muted/50">
                     <th className="text-left px-4 py-2.5 font-medium text-muted-foreground text-xs">Domain</th>
-                    {results.userScores.map((u: any) => (
+                    {visibleScores?.map((u: any) => (
                       <th key={u.userId} className="text-center px-3 py-2.5 font-medium text-muted-foreground text-xs">{u.userName}</th>
                     ))}
                     <th className="text-center px-3 py-2.5 font-medium text-muted-foreground text-xs">Average</th>
@@ -490,7 +492,7 @@ export default function AssessmentDetailPage() {
                   {results.aggregateScores.map((agg: any, i: number) => (
                     <tr key={agg.domainId} className="border-b border-border/50 last:border-0">
                       <td className="px-4 py-2.5 font-medium text-xs">{agg.domainName}</td>
-                      {results.userScores.map((u: any) => {
+                      {visibleScores?.map((u: any) => {
                         const ds = u.domainScores[i];
                         return <td key={u.userId} className="text-center px-3 py-2.5 text-xs">{ds?.score?.toFixed(1) ?? "—"}</td>;
                       })}

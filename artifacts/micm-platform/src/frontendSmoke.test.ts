@@ -109,7 +109,7 @@ vi.mock("@/components/ui/select", () => ({
   Select: ({ children }: { children?: React.ReactNode }) => React.createElement("div", null, children),
   SelectContent: ({ children }: { children?: React.ReactNode }) => React.createElement("div", null, children),
   SelectItem: ({ children }: { children?: React.ReactNode }) => React.createElement("div", null, children),
-  SelectTrigger: ({ children }: { children?: React.ReactNode }) => React.createElement("button", { type: "button" }, children),
+  SelectTrigger: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => React.createElement("button", { type: "button", ...props }, children),
   SelectValue: ({ placeholder }: { placeholder?: string }) => React.createElement("span", null, placeholder ?? ""),
 }));
 
@@ -397,7 +397,13 @@ vi.mock("@workspace/api-client-react", () => {
       activeActions: 1,
     }),
     useGetCompany: () => result(companies[0]),
-    useGetCompanyReport: () => result(companyReport),
+    useGetCompanyReport: vi.fn(() => result(companyReport)),
+    useListUsers: vi.fn(() => result([])),
+    useListActions: vi.fn(() => result(companyReport.actions)),
+    useCreateAction: () => result(undefined),
+    useUpdateAction: () => result(undefined),
+    useDeleteAction: () => result(undefined),
+    useCreateAssessment: () => result(undefined),
     useGetCrossCompanyRadar: () => result(radarData),
     useGetProgrammeIntelligence: () => result(programmeData),
     useGetProgressOverTime: () => result(companyReport.progressData),
@@ -451,10 +457,10 @@ vi.mock("@workspace/api-client-react", () => {
     useListAuditLogs: () => result(auditLogs),
     useListAssessments: () => result(assessments),
     useListCompanies: () => result(companies),
-    useListCompanyUsers: () => result([
+    useListCompanyUsers: vi.fn(() => result([
       { id: 2, firstName: "Admin", lastName: "A", email: "admin@acme.test", role: "company_admin" },
       { id: 3, firstName: "User", lastName: "A", email: "user@acme.test", role: "company_user", isActive: !smokeState.inactiveRespondent },
-    ]),
+    ])),
     useListCriterionNotes: () => result(criterionNotes),
     useListDomains: () => result(domains),
     useListScores: () => result([{ id: 1, assessmentId: 101, userId: 3, criterionId: 1, score: 3, notes: "", createdAt: "", updatedAt: "" }]),
@@ -467,6 +473,9 @@ vi.mock("@workspace/api-client-react", () => {
 });
 
 import AppShell from "./components/AppShell";
+import { useListUsers, useListCompanyUsers, useListActions, useGetCompanyReport } from "@workspace/api-client-react";
+import ActionsPage from "./pages/Actions";
+import AssessmentsPage from "./pages/Assessments";
 import AnalyticsPage from "./pages/Analytics";
 import AssessmentDetailPage, { getAssignableAssessmentUsers } from "./pages/AssessmentDetail";
 import AssessmentQuestionsPage from "./pages/AssessmentQuestions";
@@ -587,8 +596,15 @@ describe("frontend smoke coverage", () => {
     setRole("company_user", 3);
     const companyDashboard = render(React.createElement(Dashboard));
     expect(companyDashboard).toContain("Your manufacturing maturity overview");
-    expect(companyDashboard).toContain("Team Members");
+    expect(companyDashboard).not.toContain("Team Members");
+    expect(companyDashboard).not.toContain("View Reports");
+    expect(companyDashboard).toContain("Assigned Assessments");
     expect(companyDashboard).toContain("View Assessments");
+
+    setRole("company_admin");
+    const adminDashboard = render(React.createElement(Dashboard));
+    expect(adminDashboard).toContain("Team Members");
+    expect(adminDashboard).toContain("View Reports");
 
     setRole("super_admin", 1);
     const superAdminDashboard = render(React.createElement(Dashboard));
@@ -674,9 +690,30 @@ describe("frontend smoke coverage", () => {
 
     setRole("company_user", 99);
     const unassignedUserAssessment = render(React.createElement(AssessmentDetailPage));
-    expect(unassignedUserAssessment).toContain("Active shop-floor assessment");
+    expect(unassignedUserAssessment).not.toContain("Active shop-floor assessment");
+    expect(unassignedUserAssessment).toContain("Assessment unavailable");
     expect(unassignedUserAssessment).not.toContain("Evidence notes");
     expect(unassignedUserAssessment).not.toContain("Add note");
+  });
+
+  it("shows only assigned work and a status control without requesting directories or reports", () => {
+    setRole("company_user");
+    const actions = render(React.createElement(ActionsPage));
+    expect(actions).toContain("Update status for Improve daily review cadence");
+    expect(actions).not.toContain("Filter assignee");
+    expect(actions).not.toContain("New Action");
+    expect(useListUsers).toHaveBeenLastCalledWith(expect.anything(), { query: { enabled: false } });
+    const detail = render(React.createElement(AssessmentDetailPage));
+    expect(detail).not.toContain("Participants");
+    expect(useListCompanyUsers).toHaveBeenLastCalledWith(1, { query: { enabled: false } });
+    vi.mocked(useGetCompanyReport).mockClear();
+    render(React.createElement(AnalyticsPage));
+    expect(useGetCompanyReport).not.toHaveBeenCalled();
+    expect(useListActions).toHaveBeenLastCalledWith({ companyId: 1 }, { query: { enabled: true } });
+
+    setRole("company_user", 99);
+    expect(render(React.createElement(ActionsPage))).toContain("No actions assigned to you");
+    expect(render(React.createElement(AssessmentsPage))).toContain("No assessments assigned to you");
   });
 
   it("guards company archive actions with company-specific confirmation", () => {

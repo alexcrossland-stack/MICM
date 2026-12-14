@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
-import { db, loadAssessmentQuestions, questionSetSignature } from "@workspace/db";
-import { usersTable, scoresTable, assessmentCyclesTable, criteriaTable, categoriesTable, domainsTable, assessmentAssigneesTable } from "@workspace/db";
+import { db, loadAssessmentQuestions } from "@workspace/db";
+import { usersTable, scoresTable, assessmentCyclesTable, domainsTable, assessmentAssigneesTable } from "@workspace/db";
 import { eq, and, inArray } from "drizzle-orm";
 import {
   ListScoresResponse,
@@ -12,6 +12,7 @@ import {
   GetRadarDataQueryParams,
   GetProgressOverTimeQueryParams,
 } from "@workspace/api-zod";
+import { cycleScope, participantIds, scoreScope } from "../lib/workScope";
 import { requireAuth } from "./auth";
 import { authorizeQuestions, checkQuestionsVersion, QuestionError, questionScoreContext, questionRoute, resolveQuestion } from "../lib/assessmentQuestions";
 
@@ -42,20 +43,14 @@ router.get("/scores", requireAuth, async (req: any, res): Promise<void> => {
   const assessmentId = queryParams.data.assessmentId;
   const userId = queryParams.data.userId;
 
-  // Verify access
-  const [cycle] = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, assessmentId));
+  const [cycle] = await db.select().from(assessmentCyclesTable).where(and(
+    eq(assessmentCyclesTable.id, assessmentId), cycleScope(currentUser),
+  ));
   if (!cycle) { res.status(404).json({ error: "Assessment not found" }); return; }
-  if (currentUser.role !== "super_admin" && currentUser.companyId !== cycle.companyId) {
-    res.status(403).json({ error: "Forbidden" });
-    return;
-  }
 
-  let scores;
-  if (userId) {
-    scores = await db.select().from(scoresTable).where(and(eq(scoresTable.assessmentId, assessmentId), eq(scoresTable.userId, userId)));
-  } else {
-    scores = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, assessmentId));
-  }
+  const scores = await db.select().from(scoresTable).where(and(
+    scoreScope(cycle, currentUser), userId != null ? eq(scoresTable.userId, userId) : undefined,
+  ));
 
   res.json(ListScoresResponse.parse(scores.map(formatScore)));
 });
@@ -140,88 +135,45 @@ router.get("/scores/radar", requireAuth, async (req: any, res): Promise<void> =>
 
   const COLORS = ["#7c9cf5", "#f5a97c", "#9cf5a4", "#f5e97c", "#c47cf5", "#7cf5e5"];
 
-  const series: any[] = [];
+  const ids = (value?: string | null) => value?.split(",").map(Number).filter(Number.isSafeInteger) ?? [];
+  const compareIds = ids(queryParams.data.compareAssessmentIds);
+  const cycleIds = [...new Set([assessmentId, ...compareIds])];
+  const cycles = await db.select().from(assessmentCyclesTable).where(and(
+    cycleScope(currentUser), inArray(assessmentCyclesTable.id, cycleIds),
+  ));
+  const primary = cycles.find(c => c.id === assessmentId);
+  if (!primary) { res.status(404).json({ error: "Assessment not found" }); return; }
 
-  // Multi-user overlay for current assessment
-  const requestedUserIds = queryParams.data.userIds ? queryParams.data.userIds.split(",").map(Number).filter(Boolean) : null;
-  const compareAssessmentIds = queryParams.data.compareAssessmentIds ? queryParams.data.compareAssessmentIds.split(",").map(Number).filter(Boolean) : null;
-
-  // Helper: check a cycle is accessible to this user (super_admin bypasses)
-  const canAccessCycle = (cycle: { companyId: number }) =>
-    currentUser.role === "super_admin" || currentUser.companyId === cycle.companyId;
-
-  if (compareAssessmentIds && compareAssessmentIds.length > 0) {
-    // Multi-cycle comparison — overlay each requested cycle as its own series
-    const allCycleIds = [assessmentId, ...compareAssessmentIds];
-    for (const [idx, cycleId] of allCycleIds.entries()) {
-      const [cycle] = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, cycleId));
-      if (!cycle || !canAccessCycle(cycle)) continue;
-      const scoreContext = await questionScoreContext(cycleId);
-      const scores = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, cycleId));
+  const series = [];
+  for (const id of cycleIds) {
+    const cycle = cycles.find(c => c.id === id);
+    if (!cycle) continue;
+    const context = await questionScoreContext(id);
+    const overlay = !compareIds.length && queryParams.data.userIds;
+    const users = overlay ? await db.select().from(usersTable).where(and(
+      inArray(usersTable.id, participantIds(cycle, currentUser)),
+      inArray(usersTable.id, ids(queryParams.data.userIds)),
+    )) : [];
+    const scores = await db.select().from(scoresTable).where(and(
+      scoreScope(cycle), overlay ? inArray(scoresTable.userId, users.map(u => u.id)) : undefined,
+    ));
+    for (const user of overlay ? users : [null]) {
       const domainMap: Record<number, number[]> = {};
       for (const s of scores) {
-        const dId = scoreContext.domainByQuestionId[s.assessmentQuestionId];
-        if (dId) { if (!domainMap[dId]) domainMap[dId] = []; domainMap[dId].push(s.score); }
+        if (user && s.userId !== user.id) continue;
+        const domainId = context.domainByQuestionId[s.assessmentQuestionId];
+        if (domainId) (domainMap[domainId] ??= []).push(s.score);
       }
       series.push({
-        label: cycle.name,
-        questionSetSignature: scoreContext.signature,
+        label: user ? [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email : cycle.name,
+        questionSetSignature: context.signature,
         scores: allDomains.map(d => {
-          const arr = domainMap[d.id];
-          return arr && arr.length > 0 ? Math.round(arr.reduce((a: number, b: number) => a + b, 0) / arr.length * 100) / 100 : null;
+          const values = domainMap[d.id];
+          return values ? Math.round(values.reduce((a, b) => a + b, 0) / values.length * 100) / 100 : null;
         }),
-        color: COLORS[idx % COLORS.length],
+        color: COLORS[series.length % COLORS.length],
       });
     }
-  } else if (requestedUserIds && requestedUserIds.length > 0) {
-    // Multi-user overlay within a single cycle
-    const [primaryCycle] = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, assessmentId));
-    if (!primaryCycle || !canAccessCycle(primaryCycle)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const usersToShow = await db.select().from(usersTable).where(inArray(usersTable.id, requestedUserIds));
-    const scoreContext = await questionScoreContext(assessmentId);
-    for (const [idx, u] of usersToShow.entries()) {
-      const scores = await db.select().from(scoresTable).where(and(eq(scoresTable.assessmentId, assessmentId), eq(scoresTable.userId, u.id)));
-      const domainMap: Record<number, number[]> = {};
-      for (const s of scores) {
-        const dId = scoreContext.domainByQuestionId[s.assessmentQuestionId];
-        if (dId) { if (!domainMap[dId]) domainMap[dId] = []; domainMap[dId].push(s.score); }
-      }
-      series.push({
-        label: [u.firstName, u.lastName].filter(Boolean).join(" ") || u.email,
-        questionSetSignature: scoreContext.signature,
-        scores: allDomains.map(d => {
-          const arr = domainMap[d.id];
-          return arr && arr.length > 0 ? Math.round(arr.reduce((a: number, b: number) => a + b, 0) / arr.length * 100) / 100 : null;
-        }),
-        color: COLORS[idx % COLORS.length],
-      });
-    }
-  } else {
-    // Single aggregate view
-    const [primaryCycle] = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, assessmentId));
-    if (!primaryCycle || !canAccessCycle(primaryCycle)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-    const scoreContext = await questionScoreContext(assessmentId);
-    const scores = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, assessmentId));
-    const domainMap: Record<number, number[]> = {};
-    for (const s of scores) {
-      const dId = scoreContext.domainByQuestionId[s.assessmentQuestionId];
-      if (dId) { if (!domainMap[dId]) domainMap[dId] = []; domainMap[dId].push(s.score); }
-    }
-    series.push({
-      label: primaryCycle.name,
-      questionSetSignature: scoreContext.signature,
-      scores: allDomains.map(d => {
-        const arr = domainMap[d.id];
-        return arr && arr.length > 0 ? Math.round(arr.reduce((a: number, b: number) => a + b, 0) / arr.length * 100) / 100 : null;
-      }),
-      color: COLORS[0],
-    });
   }
 
   res.json(GetRadarDataResponse.parse({ domains: allDomains.map(d => d.name), series }));
@@ -241,13 +193,13 @@ router.get("/scores/progress", requireAuth, async (req: any, res): Promise<void>
     return;
   }
 
-  const cycles = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, companyId)).orderBy(assessmentCyclesTable.createdAt);
+  const cycles = await db.select().from(assessmentCyclesTable).where(cycleScope(currentUser, companyId)).orderBy(assessmentCyclesTable.createdAt);
   const allDomains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
 
   const cycleProgressData = [];
   for (const cycle of cycles) {
     const scoreContext = await questionScoreContext(cycle.id);
-    const scores = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, cycle.id));
+    const scores = await db.select().from(scoresTable).where(scoreScope(cycle));
     const domainMap: Record<number, number[]> = {};
     for (const s of scores) {
       const dId = scoreContext.domainByQuestionId[s.assessmentQuestionId];
