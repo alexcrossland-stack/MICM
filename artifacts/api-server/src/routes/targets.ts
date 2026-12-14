@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { maturityTargetsTable, domainsTable, usersTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { requireAuth } from "./auth";
+import { companyWrite, lockActiveScope } from "../lib/companyAccess";
 import { ListTargetsQueryParams, UpsertTargetParams, UpsertTargetBody } from "@workspace/api-zod";
 import { recordAuditEvent } from "../lib/audit";
 
@@ -67,41 +68,43 @@ router.put("/targets/:companyId/:domainId", requireAuth, async (req: any, res): 
 
   const targetDate = body.data.targetDate ? new Date(body.data.targetDate) : null;
 
-  const [result] = await db
-    .insert(maturityTargetsTable)
-    .values({
-      companyId,
-      domainId,
-      targetScore: body.data.targetScore,
-      targetDate: targetDate ?? undefined,
-      notes: body.data.notes ?? null,
-    })
-    .onConflictDoUpdate({
-      target: [maturityTargetsTable.companyId, maturityTargetsTable.domainId],
-      set: {
+  await companyWrite(req, res, async tx => {
+    await lockActiveScope(tx, companyId, currentUser);
+    const [result] = await tx
+      .insert(maturityTargetsTable)
+      .values({
+        companyId,
+        domainId,
         targetScore: body.data.targetScore,
         targetDate: targetDate ?? undefined,
         notes: body.data.notes ?? null,
-        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: [maturityTargetsTable.companyId, maturityTargetsTable.domainId],
+        set: {
+          targetScore: body.data.targetScore,
+          targetDate: targetDate ?? undefined,
+          notes: body.data.notes ?? null,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+
+    await recordAuditEvent(req, {
+      currentUser,
+      eventType: "target.upserted",
+      companyId,
+      targetType: "maturity_target",
+      targetId: result.id,
+      metadata: {
+        domainId,
+        targetScore: result.targetScore,
+        hasTargetDate: Boolean(result.targetDate),
+        hasNotes: Boolean(result.notes),
       },
-    })
-    .returning();
-
-  await recordAuditEvent(req, {
-    currentUser,
-    eventType: "target.upserted",
-    companyId,
-    targetType: "maturity_target",
-    targetId: result.id,
-    metadata: {
-      domainId,
-      targetScore: result.targetScore,
-      hasTargetDate: Boolean(result.targetDate),
-      hasNotes: Boolean(result.notes),
-    },
+    }, tx);
+    return formatTarget(result, domain.name);
   });
-
-  res.json(formatTarget(result, domain.name));
 });
 
 export default router;

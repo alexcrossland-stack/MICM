@@ -15,6 +15,7 @@ import {
   TriggerUserPasswordResetParams,
 } from "@workspace/api-zod";
 import { requireAuth } from "./auth";
+import { activeCompanyIds, currentUsers } from "../lib/companyAccess";
 import { recordAuditEvent } from "../lib/audit";
 
 const router: IRouter = Router();
@@ -79,6 +80,8 @@ router.get("/users", requireAuth, async (req: any, res): Promise<void> => {
     filters.push(eq(usersTable.companyId, currentUser.companyId));
   } else if (queryParams.data.companyId != null) {
     filters.push(eq(usersTable.companyId, queryParams.data.companyId));
+  } else {
+    filters.push(currentUsers(await activeCompanyIds()));
   }
   if (queryParams.data.role != null) filters.push(eq(usersTable.role, queryParams.data.role));
   if (queryParams.data.isActive != null) filters.push(eq(usersTable.isActive, queryParams.data.isActive));
@@ -242,6 +245,15 @@ router.post("/users/:id/password-reset", requireAuth, async (req: any, res): Pro
   if (targetUser.role === "super_admin" && currentUser.role !== "super_admin") {
     res.status(403).json({ error: "Forbidden" });
     return;
+  }
+
+  // Do not keep database locks across the external Clerk request.
+  if (targetUser.companyId != null) {
+    const [company] = await db.select().from(companiesTable).where(eq(companiesTable.id, targetUser.companyId));
+    if (!company?.isActive) {
+      res.status(409).json({ error: "Archived companies are read-only" });
+      return;
+    }
   }
 
   const clerkSecretKey = process.env["CLERK_SECRET_KEY"];

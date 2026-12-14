@@ -15,6 +15,7 @@ import {
   GetActionsSummaryQueryParams,
 } from "@workspace/api-zod";
 import { requireAuth } from "./auth";
+import { companyWrite, lockActiveScope } from "../lib/companyAccess";
 import { recordAuditEvent } from "../lib/audit";
 
 const router: IRouter = Router();
@@ -144,33 +145,35 @@ router.post("/actions", requireAuth, async (req: any, res): Promise<void> => {
     return;
   }
 
-  const [action] = await db.insert(actionsTable).values({
-    companyId: parsed.data.companyId,
-    assessmentId: parsed.data.assessmentId,
-    domainId: parsed.data.domainId,
-    title: parsed.data.title,
-    description: parsed.data.description,
-    priority: parsed.data.priority,
-    assignedUserId: parsed.data.assignedUserId,
-    dueDate: parsed.data.dueDate ? new Date(parsed.data.dueDate) : undefined,
-  }).returning();
+  await companyWrite(req, res, async tx => {
+    await lockActiveScope(tx, parsed.data.companyId, currentUser);
+    const [action] = await tx.insert(actionsTable).values({
+      companyId: parsed.data.companyId,
+      assessmentId: parsed.data.assessmentId,
+      domainId: parsed.data.domainId,
+      title: parsed.data.title,
+      description: parsed.data.description,
+      priority: parsed.data.priority,
+      assignedUserId: parsed.data.assignedUserId,
+      dueDate: parsed.data.dueDate ? new Date(parsed.data.dueDate) : undefined,
+    }).returning();
 
-  await recordAuditEvent(req, {
-    currentUser,
-    eventType: "action.created",
-    companyId: action.companyId,
-    targetType: "action",
-    targetId: action.id,
-    metadata: {
-      assessmentId: action.assessmentId,
-      domainId: action.domainId,
-      priority: action.priority,
-      assignedUserId: action.assignedUserId ?? null,
-      hasDueDate: Boolean(action.dueDate),
-    },
-  });
-
-  res.status(201).json(GetActionResponse.parse(formatAction(action)));
+    await recordAuditEvent(req, {
+      currentUser,
+      eventType: "action.created",
+      companyId: action.companyId,
+      targetType: "action",
+      targetId: action.id,
+      metadata: {
+        assessmentId: action.assessmentId,
+        domainId: action.domainId,
+        priority: action.priority,
+        assignedUserId: action.assignedUserId ?? null,
+        hasDueDate: Boolean(action.dueDate),
+      },
+    }, tx);
+    return GetActionResponse.parse(formatAction(action));
+  }, 201);
 });
 
 // GET /actions/:id
@@ -230,22 +233,25 @@ router.patch("/actions/:id", requireAuth, async (req: any, res): Promise<void> =
 
   const previousStatus = existingAction.status;
   const previousPriority = existingAction.priority;
-  const [action] = await db.update(actionsTable).set(updates).where(eq(actionsTable.id, params.data.id)).returning();
-  await recordAuditEvent(req, {
-    currentUser,
-    eventType: "action.updated",
-    companyId: action.companyId,
-    targetType: "action",
-    targetId: action.id,
-    metadata: {
-      changedFields: Object.keys(updates),
-      previousStatus,
-      nextStatus: action.status,
-      previousPriority,
-      nextPriority: action.priority,
-    },
+  await companyWrite(req, res, async tx => {
+    await lockActiveScope(tx, existingAction.companyId, currentUser);
+    const [action] = await tx.update(actionsTable).set(updates).where(eq(actionsTable.id, params.data.id)).returning();
+    await recordAuditEvent(req, {
+      currentUser,
+      eventType: "action.updated",
+      companyId: action.companyId,
+      targetType: "action",
+      targetId: action.id,
+      metadata: {
+        changedFields: Object.keys(updates),
+        previousStatus,
+        nextStatus: action.status,
+        previousPriority,
+        nextPriority: action.priority,
+      },
+    }, tx);
+    return GetActionResponse.parse(formatAction(action));
   });
-  res.json(GetActionResponse.parse(formatAction(action)));
 });
 
 // DELETE /actions/:id
@@ -265,21 +271,23 @@ router.delete("/actions/:id", requireAuth, async (req: any, res): Promise<void> 
     return;
   }
 
-  await db.delete(actionsTable).where(eq(actionsTable.id, params.data.id));
-  await recordAuditEvent(req, {
-    currentUser,
-    eventType: "action.deleted",
-    companyId: existingAction.companyId,
-    targetType: "action",
-    targetId: existingAction.id,
-    metadata: {
-      assessmentId: existingAction.assessmentId,
-      domainId: existingAction.domainId,
-      status: existingAction.status,
-      priority: existingAction.priority,
-    },
-  });
-  res.sendStatus(204);
+  await companyWrite(req, res, async tx => {
+    await lockActiveScope(tx, existingAction.companyId, currentUser);
+    await tx.delete(actionsTable).where(eq(actionsTable.id, params.data.id));
+    await recordAuditEvent(req, {
+      currentUser,
+      eventType: "action.deleted",
+      companyId: existingAction.companyId,
+      targetType: "action",
+      targetId: existingAction.id,
+      metadata: {
+        assessmentId: existingAction.assessmentId,
+        domainId: existingAction.domainId,
+        status: existingAction.status,
+        priority: existingAction.priority,
+      },
+    }, tx);
+  }, 204);
 });
 
 export default router;

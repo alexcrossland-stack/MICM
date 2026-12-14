@@ -8,6 +8,7 @@ const smokeState = vi.hoisted(() => ({
   path: "/",
   assessmentId: "101",
   currentUser: {
+    accessError: false,
     isLoaded: true,
     isSignedIn: true,
     role: "company_admin" as SmokeRole,
@@ -670,6 +671,18 @@ describe("frontend smoke coverage", () => {
     expect(unassignedUserAssessment).toContain("Active shop-floor assessment");
     expect(unassignedUserAssessment).not.toContain("Evidence notes");
     expect(unassignedUserAssessment).not.toContain("Add note");
+  });
+
+  it("hides cached tenant content on a failed membership refresh even with a previous role", () => {
+    setRole("company_user");
+    smokeState.currentUser.accessError = true;
+    try {
+      const html = render(React.createElement(AppShell, null, "Cached assessment"));
+      expect(html).not.toMatch(/Cached assessment|Acme Precision|Dashboard/);
+      expect(html).toContain("Access unavailable");
+    } finally {
+      smokeState.currentUser.accessError = false;
+    }
   });
 
   it("guards company archive actions with company-specific confirmation", () => {

@@ -7,7 +7,7 @@ import {
   CreateInvitationBody, AcceptInvitationBody, AcceptInvitationResponse,
   CancelInvitationParams, CancelInvitationResponse,
 } from "@workspace/api-zod";
-import { requireAuth } from "./auth";
+import { requireAuth, requireIdentity } from "./auth";
 import { recordAuditEvent } from "../lib/audit";
 import {
   digestToken, InvitationError, type InvitationTx, lockScope, normalizeEmail,
@@ -159,7 +159,7 @@ router.post("/invitations/:id/cancel", requireAuth, endpoint(async (req, clerkUs
 }));
 
 // requireAuth allows a Clerk session without a MICM membership. Never update an existing user.
-router.post("/invitations/accept", requireAuth, endpoint(async (req, clerkUserId) => {
+router.post("/invitations/accept", requireIdentity, endpoint(async (req, clerkUserId) => {
   const parsed = AcceptInvitationBody.safeParse(req.body);
   if (!parsed.success) throw new InvitationError(400, "Invalid invitation");
   const [preview] = await db.select().from(invitations)

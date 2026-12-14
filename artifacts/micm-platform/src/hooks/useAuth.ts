@@ -5,12 +5,13 @@ export function useCurrentUser() {
   const { user, isLoaded, isSignedIn } = useUser();
   const { getToken } = useClerkAuth();
 
-  const { data: roleData, isLoading: roleLoading } = useGetMyRole({
-    query: { enabled: !!isSignedIn } as any,
+  const { data: roleData, isLoading: roleLoading, isError: accessError } = useGetMyRole({
+    query: { enabled: !!isSignedIn, refetchInterval: 30_000, retry: false } as any,
   });
 
   return {
     clerkUser: user,
+    accessError,
     isLoaded: isLoaded && !roleLoading,
     isSignedIn,
     role: roleData?.role,

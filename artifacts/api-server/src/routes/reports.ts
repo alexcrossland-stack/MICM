@@ -11,6 +11,7 @@ import {
   GetRadarDataResponse,
 } from "@workspace/api-zod";
 import { requireAuth } from "./auth";
+import { currentUsers } from "../lib/companyAccess";
 import {
   generateCompanyReportExport,
   type CompanyReportExportFormat,
@@ -290,9 +291,11 @@ router.get("/reports/superadmin", requireAuth, async (req: any, res): Promise<vo
     return;
   }
 
-  const allCompanies = await db.select().from(companiesTable);
-  const [totalAssessmentsResult] = await db.select({ count: count() }).from(assessmentCyclesTable);
-  const [totalUsersResult] = await db.select({ count: count() }).from(usersTable);
+  const allCompanies = await db.select().from(companiesTable).where(eq(companiesTable.isActive, true));
+  const ids = allCompanies.map(company => company.id);
+  const [totalAssessmentsResult] = await db.select({ count: count() }).from(assessmentCyclesTable)
+    .where(inArray(assessmentCyclesTable.companyId, ids));
+  const [totalUsersResult] = await db.select({ count: count() }).from(usersTable).where(currentUsers(ids));
 
   const companySummaries = await Promise.all(allCompanies.map(async (company: any) => {
     const cycles = await db.select().from(assessmentCyclesTable).where(and(eq(assessmentCyclesTable.companyId, company.id), eq(assessmentCyclesTable.status, "completed")));

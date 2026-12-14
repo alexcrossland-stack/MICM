@@ -12,6 +12,7 @@ type Predicate =
   | { kind: "unexpired"; column: ColumnRef }
   | { kind: "eq"; column: ColumnRef; value: any }
   | { kind: "and"; predicates: Predicate[] }
+  | { kind: "or"; predicates: Predicate[] }
   | { kind: "inArray"; column: ColumnRef; values: any[] }
   | { kind: "notEq"; column: ColumnRef; value: any };
 
@@ -289,6 +290,7 @@ const mock = vi.hoisted(() => {
     if (predicate.kind === "unexpired") return row[predicate.column.name] > new Date();
     if (predicate.kind === "eq") return row[predicate.column.name] === predicate.value;
     if (predicate.kind === "and") return predicate.predicates.every((item) => matches(row, item));
+    if (predicate.kind === "or") return predicate.predicates.some((item) => matches(row, item));
     if (predicate.kind === "inArray") return predicate.values.includes(row[predicate.column.name]);
     if (predicate.kind === "notEq") return row[predicate.column.name] !== predicate.value;
     return true;
@@ -510,6 +512,8 @@ vi.mock("@clerk/express", () => ({
 vi.mock("drizzle-orm", () => ({
   eq: mock.eq,
   and: mock.and,
+  or: (...predicates: Predicate[]) => ({ kind: "or", predicates }),
+  isNull: (column: ColumnRef) => mock.eq(column, null),
   inArray: mock.inArray,
   count: mock.count,
   sql: mock.sql,
@@ -937,6 +941,102 @@ beforeEach(() => {
       status: "degraded",
       database: { status: "degraded" },
     });
+  });
+});
+
+describe("company archive", () => {
+  beforeEach(() => mock.reset());
+
+  it("denies tenant data without membership or an active destination", async () => {
+    signInAs("unmapped");
+    await request(app).get("/api/domains").expect(403);
+    signInAs("clerk-user-a");
+    mock.state.rows.users[2].companyId = null;
+    await request(app).get("/api/domains").expect(403);
+  });
+
+  it("permanently expires only this company's pending links without changing user flags", async () => {
+    signInAs("clerk-super");
+    mock.state.rows.users[2].isActive = false;
+    const flags = mock.state.rows.users.map(u => u.isActive);
+    for (const companyId of [1, 2]) {
+      await request(app).post("/api/invitations").send({ companyId, role: "company_user", email: "new" + companyId + "@example.test" }).expect(201);
+    }
+    await request(app).patch("/api/companies/1").send({ isActive: false }).expect(200);
+    expect(mock.state.rows.invitations.map(i => i.status)).toEqual(["expired", "pending"]);
+    expect(mock.state.rows.auditLogs.at(-1)).toMatchObject({ eventType: "company.archived", metadata: { invitationsExpired: 1 } });
+    expect(mock.state.rows.users.map(u => u.isActive)).toEqual(flags);
+    await request(app).patch("/api/companies/1").send({ isActive: true }).expect(200);
+    expect(mock.state.rows.invitations[0].status).toBe("expired");
+    signInAs("clerk-user-a");
+    await request(app).get("/api/users/me").expect(403);
+  });
+
+  it.each(["archive", "cleanup"])("rolls back %s on audit failure", async operation => {
+    signInAs("clerk-super");
+    await request(app).post("/api/invitations").send({ companyId: 1, role: "company_user", email: "new@example.test" }).expect(201);
+    const before = structuredClone(mock.state.rows);
+    const failure = vi.spyOn(mock.db, "insert").mockImplementation(() => { throw new Error("audit failed"); });
+    try {
+      const attempt = operation === "archive" ? request(app).patch("/api/companies/1").send({ isActive: false })
+        : request(app).post("/api/companies/1/cleanup").send({ confirmCompanyName: "Acme Precision", dryRun: false });
+      await attempt.expect(500);
+      expect(mock.state.rows).toEqual(before);
+    } finally {
+      failure.mockRestore();
+    }
+  });
+
+  it("blocks global writes to archived records", async () => {
+    signInAs("clerk-super");
+    await request(app).patch("/api/companies/1").send({ isActive: false }).expect(200);
+    const before = structuredClone(mock.state.rows);
+    const attempts = [
+      request(app).patch("/api/companies/1").send({ name: "Edited" }),
+      request(app).patch("/api/companies/1").send({ isActive: true, name: "Edited" }),
+      request(app).post("/api/users/3/password-reset"),
+      request(app).post("/api/actions").send({ companyId: 1, title: "New", priority: "high", domainId: 1 }),
+      request(app).patch("/api/actions/1").send({ status: "completed" }),
+      request(app).delete("/api/actions/1"),
+      request(app).put("/api/targets/1/1").send({ targetScore: 2 }),
+      request(app).patch("/api/assessments/102").send({ name: "Edited" }),
+      request(app).post("/api/assessment-criterion-notes").send({ assessmentId: 103, criterionId: 2, note: "Edited" }),
+    ];
+    for (const attempt of attempts) expect.soft((await attempt).status, attempt.url).toBe(409);
+    expect(mock.state.rows).toEqual(before);
+  });
+
+  it.each(["clerk-user-a", "clerk-admin-a"])("freezes an existing %s session and restores only active members", async actor => {
+    signInAs(actor);
+    await request(app).get("/api/users/me/role").expect(200);
+    signInAs("clerk-super");
+    await request(app).patch("/api/companies/1").send({ isActive: false }).expect(200);
+    signInAs(actor);
+    for (const path of ["users/me", "users/me/role", "domains", "companies/1", "assessments/102", "actions"]) {
+      await request(app).get("/api/" + path).expect(403);
+    }
+    signInAs("clerk-admin-b");
+    await request(app).get("/api/companies/2").expect(200);
+    signInAs("clerk-super");
+    await request(app).patch("/api/companies/1").send({ isActive: true }).expect(200);
+    signInAs(actor);
+    await request(app).get("/api/users/me/role").expect(200);
+  });
+
+  it("preserves explicit history but removes archived work from current totals", async () => {
+    signInAs("clerk-super");
+    await request(app).patch("/api/companies/1").send({ isActive: false }).expect(200);
+    for (const path of ["companies/1", "assessments/103", "reports/company/1", "actions/1"]) {
+      await request(app).get("/api/" + path).expect(200);
+    }
+    const report = await request(app).get("/api/reports/superadmin").expect(200);
+    expect(report.body).toMatchObject({ totalCompanies: 1, totalAssessments: 2, totalUsers: 3, companySummaries: [{ companyId: 2 }] });
+    const programme = await request(app).get("/api/reports/programme").expect(200);
+    expect(programme.body.kpis.participatingCompanies).toBe(1);
+    for (const path of ["users", "actions", "assessments"]) {
+      const response = await request(app).get("/api/" + path).expect(200);
+      expect(response.body.some((row: Row) => row.companyId === 1)).toBe(false);
+    }
   });
 });
 

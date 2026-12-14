@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
-import { db, companiesTable, createQuestionSnapshot, loadAssessmentQuestions, questionTree, type QuestionDatabase } from "@workspace/db";
+import { db, createQuestionSnapshot, loadAssessmentQuestions, questionTree, type QuestionDatabase } from "@workspace/db";
+import { activeCompanyIds, lockActiveScope } from "../lib/companyAccess";
 import { usersTable, assessmentCyclesTable, assessmentAssigneesTable, scoresTable, criteriaTable, categoriesTable, domainsTable, criterionNotesTable } from "@workspace/db";
 import { eq, and, inArray } from "drizzle-orm";
 import {
@@ -131,7 +132,7 @@ router.get("/assessments", requireAuth, async (req: any, res): Promise<void> => 
   if (currentUser.role === "super_admin") {
     cycles = queryParams.data.companyId
       ? await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, queryParams.data.companyId))
-      : await db.select().from(assessmentCyclesTable);
+      : await db.select().from(assessmentCyclesTable).where(inArray(assessmentCyclesTable.companyId, await activeCompanyIds()));
   } else {
     if (!currentUser.companyId) { res.json([]); return; }
     cycles = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, currentUser.companyId));
@@ -156,8 +157,7 @@ router.post("/assessments", requireAuth, questionRoute(async (req: any, res): Pr
   }
 
   const cycle = await db.transaction(async tx => {
-  const [company] = await tx.select().from(companiesTable).where(eq(companiesTable.id, parsed.data.companyId));
-  if (!company?.isActive) throw new QuestionError(400, "Select an active company");
+  await lockActiveScope(tx, parsed.data.companyId, currentUser);
   const [created] = await tx.insert(assessmentCyclesTable).values({
     companyId: parsed.data.companyId,
     name: parsed.data.name,
