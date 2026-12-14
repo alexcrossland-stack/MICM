@@ -783,14 +783,26 @@ afterEach(() => {
 });
 
 describe("health checks", () => {
-beforeEach(() => {
-  mock.reset();
-  mock.clerkInvitationCreate.mockClear();
-});
+  beforeEach(() => {
+    mock.reset();
+    mock.clerkInvitationCreate.mockClear();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("never attributes an unstamped server to the runtime environment", async () => {
+    vi.stubEnv("GITHUB_SHA", "a".repeat(40));
+    vi.stubEnv("SOURCE_VERSION", "b".repeat(40));
+    expect((await request(app).get("/api/healthz")).body.commit).toBeNull();
+  });
 
   it("reports healthy database connectivity without exposing sensitive configuration", async () => {
     mock.state.dbHealthy = true;
-    process.env.GITHUB_SHA = "abcdef1234567890abcdef1234567890abcdef12";
+    vi.stubEnv("GITHUB_SHA", "a".repeat(40));
+    vi.stubGlobal("__MICM_BUILD_SHA__", "abcdef1234567890abcdef1234567890abcdef12");
 
     const response = await request(app).get("/api/healthz");
 
@@ -803,18 +815,18 @@ beforeEach(() => {
     expect(response.body.checkedAt).toEqual(expect.any(String));
     expect(JSON.stringify(response.body)).not.toContain("DATABASE_URL");
     expect(JSON.stringify(response.body)).not.toContain("postgres");
-
-    delete process.env.GITHUB_SHA;
   });
 
   it("reports degraded status when the database ping fails", async () => {
     mock.state.dbHealthy = false;
+    vi.stubGlobal("__MICM_BUILD_SHA__", "b".repeat(40));
 
     const response = await request(app).get("/api/healthz");
 
     expect(response.status).toBe(503);
     expect(response.body).toMatchObject({
       status: "degraded",
+      commit: "bbbbbbbbbbbb",
       database: { status: "degraded" },
     });
   });

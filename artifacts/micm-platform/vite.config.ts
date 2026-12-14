@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "path";
 import runtimeErrorOverlay from "@replit/vite-plugin-runtime-error-modal";
+import { buildSha } from "../../scripts/build-sha.mjs";
 
 const rawPort = process.env.PORT;
 
@@ -29,6 +30,14 @@ if (!basePath) {
 export default defineConfig({
   base: basePath,
   plugins: [
+    {
+      name: "micm-release",
+      apply: "build",
+      transformIndexHtml() {
+        const sha = buildSha();
+        return sha ? [{ tag: "meta", attrs: { name: "micm-release", content: sha } }] : [];
+      },
+    },
     react(),
     tailwindcss(),
     runtimeErrorOverlay(),

@@ -104,7 +104,16 @@ CORS headers.
 
 ## Build And Release Steps
 
-1. Confirm the release branch is merged to `main` and CI is green.
+For the VPS follow the [manual, gated release procedure](VPS_GITHUB_DEPLOYMENT.md)
+instead of running commands in a live checkout. The initial layout conversion
+and staged switch/rollback rehearsal need separate approval. Keep the gate
+disabled until the old and new builds are safe on the migrated schema.
+The generic build steps below apply to a clean, isolated build directory.
+
+1. Verify the checked-out full Git SHA is current main and passed push CI.
+   Set `MICM_EXPECTED_SHA` to that verified SHA for both builds. Runtime SHA
+   variables cannot identify a release. Builds without Git metadata are not
+   eligible for promotion.
 2. Install dependencies with the lockfile:
 
 ```bash
@@ -137,11 +146,14 @@ PORT=8080 BASE_PATH=/ pnpm --filter @workspace/micm-platform run build
 
 On Replit, the Deploy UI handles the platform-specific build and serving steps. The migration and smoke-test responsibilities still apply.
 
-For the VPS deployment workflow that runs from GitHub Actions, see `docs/VPS_GITHUB_DEPLOYMENT.md`.
-
 ## Post-Deploy Smoke Checklist
 
-Run this checklist against production with real production test accounts or approved internal accounts. Do not use staging/demo seed data.
+Use approved internal accounts, not customer records or demo seed data.
+Run mutation cases on isolated staging only unless separately authorised.
+Before reopening traffic, check public and loopback API health (HTTP 200,
+both statuses ok and the first 12 Git SHA characters in `commit`) and root
+HTML (HTTP 200 with the full SHA in `meta[name=micm-release]`). A missing
+or mismatched marker blocks promotion even if sign-in loads.
 
 ### Authentication And Access
 
@@ -235,11 +247,11 @@ If a production deploy fails smoke testing or causes user-impacting errors:
 
 1. Stop further traffic promotion.
 2. Capture the failed version, time, symptoms, and affected routes.
-3. Revert the application to the last known-good deployment artifact or commit.
-4. If migrations were applied, review whether the schema change is backward compatible with the previous app version.
-5. Do not manually drop columns or tables during an incident unless a tested database rollback plan exists.
+3. Before restoring either artifact, verify the retained pair is approved, compatible with applied migrations and safe for invitations and access.
+4. Restore both together only if safe. Otherwise isolate affected functions and escalate for a forward fix.
+5. Never automatically reverse migrations or restore the database.
 6. If data was written by the failed version, preserve it for investigation unless it creates a security risk.
-7. Re-run the post-deploy smoke checklist on the restored version.
+7. Recheck public and loopback identity, health and sign-in on the restored version before reopening traffic.
 8. Record the incident notes and follow-up fixes before attempting redeploy.
 
 Rollback for schema changes must be planned per migration. The default approach is application rollback plus a follow-up corrective migration, not ad hoc production database edits.

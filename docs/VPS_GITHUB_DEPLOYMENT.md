@@ -1,75 +1,92 @@
 # GitHub-Managed VPS Deployment
 
-This runbook covers deploying MICM to the existing virtual server from GitHub Actions. It does not replace the production deployment runbook in `docs/PRODUCTION_DEPLOYMENT.md`; it documents the VPS-specific automation.
+**Manual only.** Merging the workflow neither deploys nor converts a running
+checkout. Do not dispatch an older version of the workflow. Cancel any legacy
+deployment queue before the change. Follow the [production runbook](PRODUCTION_DEPLOYMENT.md)
+and keep traffic isolated from customers during the switch, allowing the
+verification probes and approved operators through the real public routes.
 
-## Deployment Scope
+## Before merge and first use
 
-- Deploys from `main` only.
-- Connects to the VPS over SSH using GitHub Actions secrets.
-- Pulls the latest `main` branch in the existing server checkout.
-- Installs dependencies with the lockfile.
-- Applies committed Drizzle migrations with `pnpm --filter @workspace/db run migrate`.
-- Builds the workspace.
-- Restarts `micm-api` with `PORT=3000` explicitly so the API port matches the Nginx upstream and deployment health check.
-- Restarts `micm-web` separately with the sourced production environment.
-- Runs the API health check at `http://localhost:3000/api/healthz`.
+1. Confirm protected main, required push CI and reviewed changes to deployment
+   code. Restrict the GitHub `production` environment to main with independent
+   reviewers and no self-approval. Stage the settings below there, keeping
+   `MICM_VPS_RELEASES_ENABLED` unset until every prerequisite is signed off.
+2. Check the VPS Ed25519 host public key and fingerprint through an independent
+   trusted channel (provider console and operator record). Pin the verified key;
+   never trust a key learned during deployment. Stop and reverify on rotation.
+3. Rehearse with synthetic data on isolated staging (separate Clerk, mail,
+   database and keys). Use the same release script, staging origin and staging
+   host lock, never the production dispatch. Prove a successful switch, a stale
+   API and a stale web response with HTTP 200, a failed restart, rollback,
+   sign-in and reboot persistence. Record both SHAs and redacted results.
+4. **Legacy layout is a blocker.** A separate, approved bootstrap change must
+   prepare and verify a stamped, safe initial pair and a recovery path. Do not
+   fabricate a marker for an old build. No unattended first switch, fallback to
+   in-place deployment, force push, branch downgrade or rebuild of a live tree.
+   If no compatible safe baseline exists, keep the gate closed.
 
-Never use `pnpm --filter @workspace/db run push:dev` for this VPS. `push:dev` is only for disposable local databases.
-
-## Required GitHub Secrets
-
-Configure these in GitHub under **Settings -> Secrets and variables -> Actions**:
-
-| Secret | Purpose |
+| Environment setting | Required value |
 |---|---|
-| `VPS_HOST` | VPS hostname or IP address |
-| `VPS_USER` | SSH user, for example the server deploy user |
-| `VPS_SSH_KEY` | Private SSH key allowed to connect to the VPS |
-| `VPS_APP_PATH` | Existing server checkout path, for example `/opt/MICM` |
+| Secret `VPS_HOST`, `VPS_USER` | Hostname or IPv4 and dedicated deploy account |
+| Secret `VPS_SSH_KEY` | Dedicated deploy private key; install its public key on the VPS |
+| Secret `VPS_HOST_KEY` | Exactly `ssh-ed25519 BASE64`, no hostname, comment or newline |
+| Secret `VPS_APP_PATH` | Absolute physical release control directory on the VPS |
+| Variable `MICM_PUBLIC_ORIGIN` | Approved HTTPS origin, no path or trailing slash |
+| Variable `MICM_VPS_RELEASES_ENABLED` | Literal `true` only after operator approval |
 
-Do not store database URLs, Clerk keys, `.env` files, passwords, or production secrets in the repository. Runtime application secrets should remain on the VPS or in the chosen server secret-management mechanism.
+Keep application secrets on the host. Never print environment files, PM2
+environment dumps, private keys, database URLs or raw child-process errors.
 
-## Deploy SSH Key Setup
+## Host preflight
 
-Create a dedicated deploy key from an operator machine:
+- Use a dedicated, access-controlled, full Git clone at `VPS_APP_PATH` with
+  trusted read-only `origin` for this repository, independently pinned upstream
+  access, Node 24, pinned pnpm, Git, PM2 and flock. Keep the noninteractive
+  deployment shell clean. Reserve disk for old, new and failed releases.
+- Each `releases/<full-sha>` is a separate detached Git worktree with its own
+  builds and installed dependencies. Keep these immutable. `current` must be an
+  absolute symlink to the verified active directory. No other process may move it.
+- PM2 names stay `micm-api` and `micm-web`. Configure stable launchers **outside**
+  the releases that resolve `current` anew on every restart, including reboot.
+  API runs `artifacts/api-server/dist/index.mjs` on 3000; web serves
+  `artifacts/micm-platform/dist/public` with the existing SPA settings and web
+  port. Confirm actual PM2 paths, Nginx upstreams, root routing, headers and
+  cache bypass for HTML and health. Never rely on restart to change a fixed cwd.
+- Protect `.env.production` in the control directory (mode 0600, plain Node
+  dotenv syntax, no shell expansion). Require production mode, database and
+  Clerk keys, matching frontend publishable key, both demo flags absent or
+  false, `BASE_PATH=/` and `PORT` equal to the **web** port, distinct from 3000.
+  Verify effective configuration on both launchers; do not change it mid-run.
+  The API retains startup validation and receives a separate port override.
 
-```bash
-ssh-keygen -t ed25519 -C "micm-github-actions-deploy" -f micm_github_actions_deploy
-```
+## Release procedure
 
-Install the public key on the VPS for the deploy user:
-
-```bash
-ssh-copy-id -i micm_github_actions_deploy.pub <deploy-user>@<vps-host>
-```
-
-Then add the private key contents from `micm_github_actions_deploy` to the `VPS_SSH_KEY` GitHub secret. Do not commit either key file.
-
-Before enabling production deployment, verify the deploy user can run the required commands in the app path:
-
-```bash
-cd /opt/MICM
-git pull origin main
-pnpm install --frozen-lockfile
-pnpm --filter @workspace/db run migrate
-pnpm run build
-PORT=3000 pm2 restart micm-api --update-env
-pm2 restart micm-web --update-env
-pm2 save
-curl -f http://localhost:3000/api/healthz
-```
-
-## Running The Workflow
-
-The workflow runs automatically after changes are merged to `main`. It can also be started manually from GitHub Actions, but the job is guarded so it only deploys when the workflow ref is `main`.
-
-Deployment sequence:
-
-1. Merge a validated PR to `main`.
-2. Confirm the normal CI workflow is green.
-3. Open the **Deploy VPS** workflow run.
-4. Confirm the deploy job reaches the health-check step successfully.
-5. Run the smoke-test checklist below against the public URL.
+1. Confirm a restorable backup and named recovery owner, baseline and reviewed
+   forward migrations, [question preflight](ASSESSMENT_QUESTIONS.md), exact
+   staging results, maintenance window and independent rollback approval.
+   The current build must remain compatible with the migrated database and
+   safe for access and invitation handling. Otherwise stop and escalate.
+2. On the host, stage a protected `approve-release` file (mode 0600) in the control directory:
+   one line `<current-full-sha> <candidate-full-sha>` (lowercase, single space).
+   This explicitly approves **both** promotion and automatic restoration of that
+   exact pair on switch failure. Remove it to revoke approval; clear after each
+   attempt. Keep a separate operator record of the decision and evidence.
+3. Dispatch **Deploy VPS** on main after **CI / Validate** succeeds for the main
+   push SHA. Approve that SHA in GitHub. A superseded dispatch is a skip, not
+   proof of deployment. The workflow pins SSH and uses a nonblocking host lock.
+4. The script verifies the old pair, requires a forward descendant, builds both
+   artifacts in a fresh checkout and rechecks main before migrating via
+   `pnpm --filter @workspace/db run migrate` and before switching. Never use
+   schema push. It atomically replaces the shared symlink, restarts both PM2
+   services and saves only after verification. Restarts are not atomic.
+5. Require **Release: verified** and record the full SHA, CI/deployment run links,
+   prior directory, migration status, operator and timestamps. Check from
+   outside the VPS too: public and loopback `/api/healthz` must return 200,
+   both statuses `ok` and `commit` matching the first 12 hex characters;
+   `/` must return 200 and the exact full SHA in `meta[name=micm-release]`.
+   Probes reject redirects, retry eight times with four-second request limits.
+   Complete read-only smoke including sign-in before releasing traffic.
 
 ## Nginx Static Frontend Security Headers
 
@@ -126,26 +143,26 @@ Each response should include:
 - `Referrer-Policy: strict-origin-when-cross-origin`
 - `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`
 
-## Rollback Process
+## Failure and rollback
 
-If deployment fails before PM2 restart, fix the failed step and rerun the workflow after confirming the database state.
-
-If deployment succeeds but smoke tests fail:
-
-1. Capture the failed commit SHA and workflow run URL.
-2. SSH to the VPS.
-3. Change to the app path.
-4. Check out the last known-good commit.
-5. Run `pnpm install --frozen-lockfile`.
-6. Review whether any migrations were applied and whether the old app version is compatible with the current schema.
-7. Run `pnpm run build`.
-8. Run `PORT=3000 pm2 restart micm-api --update-env`.
-9. Run `pm2 restart micm-web --update-env`.
-10. Run `pm2 save`.
-11. Confirm `curl -f http://localhost:3000/api/healthz` passes.
-12. Record the rollback in the deployment notes before attempting a new deployment.
-
-Do not manually edit production data during rollback unless there is a reviewed database recovery plan.
+- Stop promotion and keep traffic isolated. Preserve failed and previous
+  directories, run links, phase, times and sanitized probe results. Build or
+  migration failure never switches the link. Check the migration ledger before
+  any retry, including a superseded run. Never reuse a failed directory.
+- A failed restart, verification or PM2 save attempts to restore **only** the
+  pre-approved previous pair while approval and expected paths still match.
+  Even a verified restoration fails the promotion. An interruption, revoked
+  approval or failed recovery requires immediate operator intervention.
+- For later smoke failure, take the same host lock and independently reconfirm
+  compatibility, prior identity, invitation safety and authorisation. Only
+  then atomically replace `current` with an absolute symlink to the retained
+  pair (temporary symlink then same-directory `mv -T` on Linux). Restart both
+  stable PM2 launchers with the reviewed environment and original ports.
+  Repeat loopback and public identity, database, demo lockout and sign-in
+  checks for the previous revision before PM2 save or reopening traffic.
+- If uncertain, incompatible or unsafe, isolate affected functions and escalate
+  for a reviewed forward fix. Never automatically reverse migrations, restore
+  data or re-enable unsafe invitation behaviour. Do not blindly rerun the job.
 
 ## Smoke-Test Checklist
 
@@ -161,6 +178,6 @@ After each successful deploy, verify:
 - [ ] Company User can load assigned assessments and permitted evidence notes.
 - [ ] Company User cannot see export controls or Programme Intelligence.
 - [ ] CSV, PDF, and Excel exports download for permitted admin roles.
-- [ ] Assessment results and report pages render with seeded or approved test data.
+- [ ] Assessment results and report pages render with approved internal accounts (seeded data only on staging).
 - [ ] Cross-company direct access attempts are blocked for Company Admin and Company User roles.
 - [ ] Clerk keys and allowed domains match the deployed staging or production environment.
