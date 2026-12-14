@@ -26,6 +26,35 @@ Status values:
 
 ## Security
 
+### Pilot membership release gate
+
+Keep new invitations and company transfers on hold until the release owner
+records a go decision. This is an operator instruction, not a software switch.
+Notify every authorised administrator, record acknowledgement privately, and
+escalate if the hold cannot be enforced. Do not proceed with invitations while
+there is a discrepancy.
+
+1. The identity owner compares active global administrators and pending
+   invitations against the approved roster in the restricted operator system.
+   Review roles, destination companies, verified recipients and expiry dates.
+   An aggregate count alone does not establish that the identities match.
+2. Use [the read-only counts](sql/membership-preflight.sql) with a restricted
+   database connection, e.g. `psql -X -v ON_ERROR_STOP=1 -f docs/sql/membership-preflight.sql`
+   using an approved connection profile. Never supply credentials on the command line.
+3. Recheck immediately before changing invitation handling. Investigate unmatched
+   memberships or stale invitations with the identity owner. Arrange approved
+   cancellation and replacement of outstanding links before incompatible changes.
+   Do not automatically demote users, suppress evidence or revoke valid links.
+4. Verify separate staging identity provider, database and controlled mailboxes
+   for each role. Keep names, addresses, links and screenshots out of Git.
+
+Record UTC time, owner, counts, acknowledgement, roster reconciliation result,
+exceptions and restricted evidence reference in the operator log. A missing
+owner, unresolved link, no active global administrator, invalid mapping, or
+an unverified staging boundary blocks expansion. Recheck after every role change.
+
+### Application checks
+
 - [ ] Production uses `NODE_ENV=production`.
 - [ ] Demo auth flags are unset or `false` in production.
 - [ ] `POST /api/demo/sign-in-token` returns 404 in production.
