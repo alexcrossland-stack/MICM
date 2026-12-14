@@ -22,6 +22,8 @@ export type ReportComposition = {
     companyName: string;
     sector: string | null | undefined;
     latestAssessmentName: string | null;
+    latestAssessmentId: number | null;
+    completionLabel: string;
     latestOverallScore: number | null;
     completedAssessments: number;
     totalAssessments: number;
@@ -89,8 +91,12 @@ export function composeCompanyReport(
   report: CompanyReport,
   template: ReportTemplate,
   audience: ReportAudience,
+  companyTotals: ReturnType<typeof companyActionTotals>,
 ): ReportComposition {
   const completedAssessments = report.assessmentCycles.filter((cycle) => cycle.status === "completed").length;
+  const needsReview = report.completionDateNeedsReview;
+  const completionLabel = needsReview ? "Completion date needs review"
+    : report.latestCompletedAt ? new Date(report.latestCompletedAt).toISOString() : "No completed assessments";
   const latestDomainScores = (report.latestResults?.aggregateScores ?? []).map((score) => ({
     domainId: score.domainId,
     domainName: score.domainName,
@@ -101,7 +107,7 @@ export function composeCompanyReport(
     .map((score) => score.score)
     .filter((score): score is number => score != null);
   const latestOverallScore = validScores.length > 0 ? round2(validScores.reduce((a, b) => a + b, 0) / validScores.length) : null;
-  const openActions = report.actions.filter((action) => action.status !== "completed").length;
+  const { openActions } = companyTotals;
   const evidenceNotes = report.criterionNotes.length;
   const currentChallenges = report.company.currentChallenges ?? [];
   const evidenceNotePreview = report.criterionNotes
@@ -136,6 +142,8 @@ export function composeCompanyReport(
       companyName: report.company.name,
       sector: report.company.sector,
       latestAssessmentName: report.latestResults?.assessmentName ?? null,
+      latestAssessmentId: report.latestResults?.assessmentId ?? null,
+      completionLabel,
       latestOverallScore,
       completedAssessments,
       totalAssessments: report.assessmentCycles.length,
@@ -149,9 +157,9 @@ export function composeCompanyReport(
       challengeCount: currentChallenges.length,
     },
     executiveSummary: {
-      headline: buildHeadline(report.company.name, latestOverallScore, openActions),
+      headline: needsReview ? completionLabel : buildHeadline(report.company.name, latestOverallScore, openActions),
       bullets: [
-        ...buildExecutiveBullets(completedAssessments, latestOverallScore, openActions, evidenceNotes, currentChallenges.length, template),
+        ...buildExecutiveBullets(completedAssessments, latestOverallScore, openActions, evidenceNotes, currentChallenges.length, template, needsReview),
         ...(report.latestResults?.questionSet ? [`Question set v${report.latestResults.questionSet.version}: ${report.latestResults.questionSet.includedCount} included questions. ${report.latestResults.questionSet.customised ? "Customised for this assessment; compare only with identical question sets." : "Saved assessment questionnaire."}`] : []),
       ],
     },
@@ -164,8 +172,8 @@ export function composeCompanyReport(
       finding: buildDomainFinding(score.domainName, score.score, score.band),
     })),
     actionRoadmap: {
-      totalActions: report.actions.length,
-      byStatus: countByStatus(report.actions),
+      totalActions: companyTotals.totalActions,
+      byStatus: companyTotals.byStatus,
       priorityActions,
     },
     evidenceNotes: {
@@ -179,7 +187,7 @@ export function composeCompanyReport(
           ? "Benchmarking placeholder: compare this company against programme peers once cohort exports are added."
           : "Benchmarking is reserved for Super Admin report exports.",
     },
-    includedSections: includedSections(template),
+    includedSections: includedSections(template).filter(section => section !== "benchmarking" || audience === "super_admin"),
   };
 }
 
@@ -217,13 +225,14 @@ function buildExecutiveBullets(
   evidenceNotes: number,
   challengeCount: number,
   template: ReportTemplate,
+  needsReview = false,
 ) {
   const bullets = [
-    `${completedAssessments} completed assessment${completedAssessments === 1 ? "" : "s"} are included in this report.`,
-    latestOverallScore == null
+    `Completed assessments: ${completedAssessments}.`,
+    needsReview ? "Latest scores are withheld until the completion date is confirmed." : latestOverallScore == null
       ? "No completed assessment has enough data to calculate an overall score."
       : `Latest overall maturity score is ${latestOverallScore} out of 4.`,
-    `${openActions} open action${openActions === 1 ? "" : "s"} remain on the roadmap.`,
+    `${openActions} open action${openActions === 1 ? "" : "s"} across the company.`,
     `${evidenceNotes} criterion evidence note${evidenceNotes === 1 ? "" : "s"} ${evidenceNotes === 1 ? "is" : "are"} available for review context.`,
     `${challengeCount} current business challenge${challengeCount === 1 ? "" : "s"} ${challengeCount === 1 ? "is" : "are"} recorded in company info.`,
   ];
@@ -238,11 +247,12 @@ function buildDomainFinding(domainName: string, score: number | null | undefined
   return `${domainName} is currently ${band ?? "unbanded"} at ${score} out of 4.`;
 }
 
-function countByStatus(actions: CompanyReport["actions"]) {
-  return actions.reduce<Record<string, number>>((acc, action) => {
+export function companyActionTotals(actions: { status: string }[]) {
+  const byStatus = actions.reduce<Record<string, number>>((acc, action) => {
     acc[action.status] = (acc[action.status] ?? 0) + 1;
     return acc;
   }, {});
+  return { byStatus, totalActions: actions.length, openActions: actions.length - (byStatus.completed ?? 0) };
 }
 
 function priorityRank(priority: string) {

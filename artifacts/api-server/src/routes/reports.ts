@@ -1,6 +1,5 @@
 import { Router, type IRouter } from "express";
-import { db, loadAssessmentQuestions, questionSetSignature } from "@workspace/db";
-import { usersTable, companiesTable, assessmentCyclesTable, actionsTable, scoresTable, domainsTable, type User, type AssessmentCycle } from "@workspace/db";
+import { db, usersTable, companiesTable, assessmentCyclesTable, actionsTable, domainsTable, type User } from "@workspace/db";
 import { eq, and, count, sql, inArray } from "drizzle-orm";
 import {
   GetCompanyReportResponse,
@@ -18,13 +17,15 @@ import {
 } from "../lib/reportExports";
 import {
   composeCompanyReport,
+  companyActionTotals,
   type ReportAudience,
   type ReportTemplate,
 } from "../lib/reportComposition";
-import { scoreScope, visibleAssignments, visibleActionLinks } from "../lib/workScope";
+import { actionScope, cycleScope, visibleAssignments, visibleActionLinks } from "../lib/workScope";
 import { listVisibleNotes } from "../lib/criterionNotes";
 import { recordAuditEvent } from "../lib/audit";
-import { questionScoreContext, questionSetPayload } from "../lib/assessmentQuestions";
+import { completedAssessments, completedProgress, cycleScores } from "../lib/completedAssessment";
+import { questionSetPayload } from "../lib/assessmentQuestions";
 import { COMPANY_CHALLENGE_OPTIONS, normalizeCompanyChallenges, normalizeStakeholderEngagement } from "../lib/companyInfo";
 
 const router: IRouter = Router();
@@ -41,30 +42,6 @@ function formatCompany(c: any) {
   };
 }
 
-async function getDomainScoresForCycle(cycle: AssessmentCycle) {
-  const scoreContext = await questionScoreContext(cycle.id);
-  const allDomains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
-  const scores = await db.select().from(scoresTable).where(scoreScope(cycle));
-
-
-  const domainMap: Record<number, number[]> = {};
-  for (const s of scores) {
-    const dId = scoreContext.domainByQuestionId[s.assessmentQuestionId];
-    if (dId) { if (!domainMap[dId]) domainMap[dId] = []; domainMap[dId].push(s.score); }
-  }
-
-  return allDomains.map(d => {
-    const arr = domainMap[d.id];
-    const avg = arr && arr.length > 0 ? Math.round(arr.reduce((a: number, b: number) => a + b, 0) / arr.length * 100) / 100 : null;
-    return {
-      domainId: d.id,
-      domainName: d.name,
-      score: avg,
-      band: avg != null ? (avg <= 1 ? "Critical" : avg <= 2 ? "Weak" : avg <= 3 ? "Developing" : "Strong") : null,
-    };
-  });
-}
-
 async function getCompanyReportAccess(req: any, companyId: number) {
   const [currentUser] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, req.clerkUserId));
   if (!currentUser || (currentUser.role !== "super_admin" && currentUser.role !== "company_admin")) {
@@ -78,17 +55,24 @@ async function buildCompanyReport(companyId: number, actor: User) {
   const [company] = await db.select().from(companiesTable).where(eq(companiesTable.id, companyId));
   if (!company) return null;
 
-  const assessmentCycles = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, companyId)).orderBy(assessmentCyclesTable.createdAt);
-  const companyActions = await db.select().from(actionsTable).where(eq(actionsTable.companyId, companyId));
-  const companyQuestions = (await Promise.all(assessmentCycles.map(cycle => loadAssessmentQuestions(db, cycle.id)))).flat();
-  const notesFormatted = await listVisibleNotes(companyId, assessmentCycles.map(c => c.id), actor, companyQuestions);
+  const assessmentCycles = await db.select().from(assessmentCyclesTable).where(cycleScope(actor, companyId)).orderBy(assessmentCyclesTable.createdAt);
+  const companyActions = await db.select().from(actionsTable).where(actionScope(actor, companyId));
+  const selection = await completedAssessments(companyId, assessmentCycles);
+  const { latest } = selection;
+  const progressData = await completedProgress(selection);
+  const completedDates = new Map(progressData.cycles.map(c => [c.assessmentId, c.completedAt]));
+  const questionSet = latest && await questionSetPayload(db, latest);
+  const notesFormatted = latest && questionSet
+    ? await listVisibleNotes(companyId, [latest.id], actor, questionSet.questions)
+    : [];
+  notesFormatted.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id - a.id);
 
   const cyclesFormatted = await Promise.all(assessmentCycles.map(async (cycle: any) => {
     const assignees = await visibleAssignments(cycle, actor);
     return {
       id: cycle.id, companyId: cycle.companyId, name: cycle.name, description: cycle.description,
       status: cycle.status,
-      completedAt: cycle.completedAt?.toISOString() ?? null,
+      completedAt: completedDates.get(cycle.id) ?? null,
       startDate: cycle.startDate instanceof Date ? cycle.startDate.toISOString() : cycle.startDate,
       endDate: cycle.endDate instanceof Date ? cycle.endDate.toISOString() : cycle.endDate,
       assignedUserIds: assignees.map((a: any) => a.userId),
@@ -98,53 +82,38 @@ async function buildCompanyReport(companyId: number, actor: User) {
     };
   }));
 
-  const progressCycles = await Promise.all(assessmentCycles.map(async (cycle: any) => {
-    const domainScores = await getDomainScoresForCycle(cycle);
-    const validScores = domainScores.filter(d => d.score != null).map(d => d.score as number);
-    const overallScore = validScores.length > 0 ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length * 100) / 100 : null;
-    return {
-      assessmentId: cycle.id,
-      assessmentName: cycle.name,
-      questionSetSignature: questionSetSignature(companyQuestions.filter(q => q.assessmentId === cycle.id)),
-      completedAt: cycle.updatedAt instanceof Date ? cycle.updatedAt.toISOString() : cycle.updatedAt,
-      domainScores,
-      overallScore,
-    };
-  }));
+  const actionsFormatted = (await visibleActionLinks(actor, companyActions))
+    .filter(a => a.assessmentId == null || a.assessmentId === latest?.id)
+    .map(a => ({
+      id: a.id, companyId: a.companyId, assessmentId: a.assessmentId, domainId: a.domainId,
+      title: a.title, description: a.description, status: a.status, priority: a.priority,
+      assignedUserId: a.assignedUserId,
+      dueDate: a.dueDate?.toISOString() ?? null,
+      completedDate: a.completedDate?.toISOString() ?? null,
+      createdAt: a.createdAt.toISOString(),
+      updatedAt: a.updatedAt.toISOString(),
+    }));
 
-  const actionsFormatted = (await visibleActionLinks(actor, companyActions)).map((a: any) => ({
-    id: a.id, companyId: a.companyId, assessmentId: a.assessmentId, domainId: a.domainId,
-    title: a.title, description: a.description, status: a.status, priority: a.priority,
-    assignedUserId: a.assignedUserId,
-    dueDate: a.dueDate instanceof Date ? a.dueDate.toISOString() : a.dueDate,
-    completedDate: a.completedDate instanceof Date ? a.completedDate.toISOString() : a.completedDate,
-    createdAt: a.createdAt instanceof Date ? a.createdAt.toISOString() : a.createdAt,
-    updatedAt: a.updatedAt instanceof Date ? a.updatedAt.toISOString() : a.updatedAt,
-  }));
+  const latestResults = latest && {
+    assessmentId: latest.id,
+    assessmentName: latest.name,
+    userScores: [],
+    aggregateScores: progressData.cycles.at(-1)!.domainScores,
+    criterionNotes: notesFormatted,
+    questionSet,
+  };
 
-  let latestResults = null;
-  const completedCycles = assessmentCycles.filter((c: any) => c.status === "completed");
-  if (completedCycles.length > 0) {
-    const latestCycle = completedCycles[completedCycles.length - 1];
-    const domainScores = await getDomainScoresForCycle(latestCycle);
-    latestResults = {
-      assessmentId: latestCycle.id,
-      assessmentName: latestCycle.name,
-      userScores: [],
-      aggregateScores: domainScores,
-      criterionNotes: notesFormatted.filter((note: any) => note.assessmentId === latestCycle.id),
-      questionSet: await questionSetPayload(db, latestCycle),
-    };
-  }
-
-  return GetCompanyReportResponse.parse({
+  const report = GetCompanyReportResponse.parse({
+    ...selection.summary,
     company: formatCompany(company),
     assessmentCycles: cyclesFormatted,
     latestResults,
-    progressData: { cycles: progressCycles },
+    progressData,
     actions: actionsFormatted,
     criterionNotes: notesFormatted,
   });
+  // Only totals span all cycles. Never include earlier action details in the latest report.
+  return { report, totals: companyActionTotals(companyActions) };
 }
 
 // GET /reports/company/:id
@@ -158,10 +127,10 @@ router.get("/reports/company/:id", requireAuth, async (req: any, res): Promise<v
     return;
   }
 
-  const report = await buildCompanyReport(params.data.id, currentUser);
-  if (!report) { res.status(404).json({ error: "Company not found" }); return; }
+  const result = await buildCompanyReport(params.data.id, currentUser);
+  if (!result) { res.status(404).json({ error: "Company not found" }); return; }
 
-  res.json(report);
+  res.json(result.report);
 });
 
 // GET /reports/company/:id/export
@@ -182,11 +151,11 @@ router.get("/reports/company/:id/export", requireAuth, async (req: any, res): Pr
     return;
   }
 
-  const report = await buildCompanyReport(params.data.id, currentUser);
-  if (!report) { res.status(404).json({ error: "Company not found" }); return; }
+  const result = await buildCompanyReport(params.data.id, currentUser);
+  if (!result) { res.status(404).json({ error: "Company not found" }); return; }
 
   const audience: ReportAudience = currentUser.role === "super_admin" ? "super_admin" : "company_admin";
-  const composition = composeCompanyReport(report, query.data.template as ReportTemplate, audience);
+  const composition = composeCompanyReport(result.report, query.data.template as ReportTemplate, audience, result.totals);
   const exportResult = generateCompanyReportExport(
     composition,
     query.data.format as CompanyReportExportFormat,
@@ -227,7 +196,7 @@ router.get("/reports/cross-company-radar", requireAuth, async (req: any, res): P
 
   const allDomains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
 
-  const series: Array<{ label: string; scores: (number | null)[]; color: string; questionSetSignature?: string }> = [];
+  const series = [];
 
   for (const [idx, companyId] of companyIds.entries()) {
     const [company] = await db.select().from(companiesTable).where(eq(companiesTable.id, companyId));
@@ -239,40 +208,13 @@ router.get("/reports/cross-company-radar", requireAuth, async (req: any, res): P
       .from(assessmentCyclesTable)
       .where(and(eq(assessmentCyclesTable.companyId, companyId), eq(assessmentCyclesTable.status, "completed")));
 
-    if (completedCycles.length === 0) {
-      series.push({
-        label: company.name,
-        scores: allDomains.map(() => null),
-        color: COLORS[idx % COLORS.length],
-      });
-      continue;
-    }
-
-    const latestCycle = completedCycles.sort(
-      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
-    )[0];
-
-    const scores = await db.select().from(scoresTable).where(scoreScope(latestCycle));
-    const scoreContext = await questionScoreContext(latestCycle.id);
-
-    const domainMap: Record<number, number[]> = {};
-    for (const s of scores) {
-      const dId = scoreContext.domainByQuestionId[s.assessmentQuestionId];
-      if (dId) {
-        if (!domainMap[dId]) domainMap[dId] = [];
-        domainMap[dId].push(s.score);
-      }
-    }
-
+    const { latest, summary } = await completedAssessments(companyId, completedCycles);
+    const result = latest && await cycleScores(latest, allDomains);
     series.push({
+      ...summary,
       label: company.name,
-      questionSetSignature: scoreContext.signature,
-      scores: allDomains.map((d) => {
-        const arr = domainMap[d.id];
-        return arr && arr.length > 0
-          ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 100) / 100
-          : null;
-      }),
+      questionSetSignature: result?.questionSetSignature,
+      scores: result ? result.domainScores.map(d => d.score) : allDomains.map(() => null),
       color: COLORS[idx % COLORS.length],
     });
   }
@@ -294,27 +236,24 @@ router.get("/reports/superadmin", requireAuth, async (req: any, res): Promise<vo
     .where(inArray(assessmentCyclesTable.companyId, ids));
   const [totalUsersResult] = await db.select({ count: count() }).from(usersTable).where(currentUsers(ids));
 
-  const companySummaries = await Promise.all(allCompanies.map(async (company: any) => {
+  const domains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
+  const companySummaries = await Promise.all(allCompanies.map(async company => {
     const cycles = await db.select().from(assessmentCyclesTable).where(and(eq(assessmentCyclesTable.companyId, company.id), eq(assessmentCyclesTable.status, "completed")));
     const activeActionsResult = await db.select({ count: count() }).from(actionsTable).where(and(eq(actionsTable.companyId, company.id), sql`${actionsTable.status} != 'completed'`));
-    let latestOverallScore = null;
-    let domainScores: any[] = [];
-    if (cycles.length > 0) {
-      domainScores = await getDomainScoresForCycle(cycles[cycles.length - 1]);
-      const valid = domainScores.filter(d => d.score != null).map(d => d.score as number);
-      latestOverallScore = valid.length > 0 ? Math.round(valid.reduce((a, b) => a + b, 0) / valid.length * 100) / 100 : null;
-    }
+    const { latest, summary } = await completedAssessments(company.id, cycles);
+    const result = latest && await cycleScores(latest, domains);
     return {
+      ...summary,
       companyId: company.id,
       companyName: company.name,
-      latestOverallScore,
+      latestOverallScore: result?.overallScore ?? null,
       completedAssessments: cycles.length,
       activeActions: activeActionsResult[0].count,
       currentStatusDescription: company.currentStatusDescription ?? null,
       currentChallenges: normalizeCompanyChallenges(company.currentChallenges),
       stakeholderEngagement: normalizeStakeholderEngagement(company.stakeholderEngagement),
       challengeCount: normalizeCompanyChallenges(company.currentChallenges).length,
-      domainScores,
+      domainScores: result?.domainScores ?? [],
     };
   }));
   const companyInfo = companySummaries.map((summary) => ({

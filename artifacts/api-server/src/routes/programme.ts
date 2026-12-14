@@ -2,37 +2,15 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import {
   usersTable, companiesTable, assessmentCyclesTable, actionsTable,
-  scoresTable, criteriaTable, categoriesTable, domainsTable,
+  domainsTable, type AssessmentCycle,
 } from "@workspace/db";
-import { eq, and, count, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
+import { aggregateDomains, completedAssessments as selectCompanyCompletions, cycleScores } from "../lib/completedAssessment";
 import { requireAuth } from "./auth";
 import { questionScoreContext } from "../lib/assessmentQuestions";
 import { GetProgrammeIntelligenceQueryParams } from "@workspace/api-zod";
 
 const router: IRouter = Router();
-
-async function getDomainScoresForCycle(cycleId: number, allDomains: any[]) {
-  const scoreContext = await questionScoreContext(cycleId);
-  const scores = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, cycleId));
-
-
-  const domainMap: Record<number, number[]> = {};
-  for (const s of scores) {
-    const dId = scoreContext.domainByQuestionId[s.assessmentQuestionId];
-    if (dId) {
-      if (!domainMap[dId]) domainMap[dId] = [];
-      domainMap[dId].push(s.score);
-    }
-  }
-
-  return allDomains.map((d) => {
-    const arr = domainMap[d.id];
-    const avg = arr && arr.length > 0
-      ? Math.round((arr.reduce((a: number, b: number) => a + b, 0) / arr.length) * 100) / 100
-      : null;
-    return { domainId: d.id, domainName: d.name, score: avg, band: avg != null ? (avg <= 1 ? "Critical" : avg <= 2 ? "Weak" : avg <= 3 ? "Developing" : "Strong") : null };
-  });
-}
 
 // GET /reports/programme
 router.get("/reports/programme", requireAuth, async (req: any, res): Promise<void> => {
@@ -46,13 +24,16 @@ router.get("/reports/programme", requireAuth, async (req: any, res): Promise<voi
   const allCompanies = await db.select().from(companiesTable).where(eq(companiesTable.isActive, true));
   const query = GetProgrammeIntelligenceQueryParams.safeParse(req.query);
   if (!query.success) { res.status(400).json({ error: "Invalid question-set filter" }); return; }
-  const cyclesByCompany = new Map<number, any[]>();
+  const cyclesByCompany = new Map<number, AssessmentCycle[]>();
+  const selections = new Map<number, Awaited<ReturnType<typeof selectCompanyCompletions>>>();
   const contexts = new Map<number, Awaited<ReturnType<typeof questionScoreContext>>>();
   const cohortMap = new Map<string, { signature: string; questionCount: number; companiesScored: number }>();
   for (const company of allCompanies) {
     const cycles = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, company.id));
     cyclesByCompany.set(company.id, cycles);
-    const latest = cycles.filter(c => c.status === "completed").sort((a,b) => new Date(b.updatedAt).getTime()-new Date(a.updatedAt).getTime())[0];
+    const selection = await selectCompanyCompletions(company.id, cycles);
+    selections.set(company.id, selection);
+    const { latest } = selection;
     if (latest) {
       const context = await questionScoreContext(latest.id);
       contexts.set(company.id, context);
@@ -107,30 +88,20 @@ router.get("/reports/programme", requireAuth, async (req: any, res): Promise<voi
       });
     }
 
-    let domainScores: any[] = allDomains.map((d) => ({ domainId: d.id, domainName: d.name, score: null, band: null }));
-    let overallScore: number | null = null;
-    let latestCompletedAt: string | null = null;
+    const { latest, summary } = selections.get(company.id)!;
+    const context = contexts.get(company.id);
+    const result = latest && await cycleScores(latest, allDomains, context);
+    const domainScores = result?.domainScores ?? aggregateDomains(allDomains, {}, []);
+    if (context?.signature === selectedQuestionSetSignature) {
+      for (const d of domainScores) {
+        if (d.score == null) continue;
+        allScores.push(d.score);
+        domainScoreAccum[d.domainId].push(d.score);
+      }
+    }
 
     if (completed.length > 0) {
       companiesWithCompletedAssessments++;
-      const latestCycle = completed.sort(
-        (a: any, b: any) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
-      )[0];
-      latestCompletedAt = latestCycle.updatedAt ? new Date(latestCycle.updatedAt).toISOString() : null;
-
-      domainScores = await getDomainScoresForCycle(latestCycle.id, allDomains);
-
-      const validScores = domainScores.filter((d) => d.score != null).map((d) => d.score as number);
-      const comparable = contexts.get(company.id)?.signature === selectedQuestionSetSignature;
-      if (validScores.length > 0) {
-        overallScore = Math.round((validScores.reduce((a, b) => a + b, 0) / validScores.length) * 100) / 100;
-        if (comparable) allScores.push(...validScores);
-      }
-
-      for (const d of domainScores) {
-        if (comparable && d.score != null) domainScoreAccum[d.domainId].push(d.score);
-      }
-
       // Risk: low action completion (>5 actions, <20% completed)
       if (companyActions.length > 5) {
         const compCompletedRatio = companyActions.filter((a: any) => a.status === "completed").length / companyActions.length;
@@ -150,8 +121,8 @@ router.get("/reports/programme", requireAuth, async (req: any, res): Promise<voi
       companyName: company.name,
       sector: company.sector ?? null,
       size: company.size ?? null,
-      latestCompletedAt,
-      overallScore,
+      ...summary,
+      overallScore: result?.overallScore ?? null,
       domainScores,
     });
   }

@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
-import { questionScoreContext } from "../lib/assessmentQuestions";
+import { aggregateDomains, completedAssessments, cycleScores } from "../lib/completedAssessment";
 import { db } from "@workspace/db";
-import { companiesTable, usersTable, assessmentCyclesTable, actionsTable, scoresTable, criteriaTable, categoriesTable, domainsTable, assessmentAssigneesTable, invitationsTable, criterionNotesTable, auditLogsTable } from "@workspace/db";
+import { companiesTable, usersTable, assessmentCyclesTable, actionsTable, scoresTable, domainsTable, invitationsTable, criterionNotesTable, auditLogsTable } from "@workspace/db";
 import { eq, and, count, sql, inArray } from "drizzle-orm";
 import {
   ListCompaniesResponse,
@@ -18,7 +18,7 @@ import {
   CleanupCompanyParams,
   CleanupCompanyResponse,
 } from "@workspace/api-zod";
-import { actionScope, cycleScope, scoreScope } from "../lib/workScope";
+import { actionScope, cycleScope } from "../lib/workScope";
 import { requireAuth } from "./auth";
 import { CompanyAccessError, companyWrite, lockMembers, lockCompany, type CompanyTx } from "../lib/companyAccess";
 import { recordAuditEvent } from "../lib/audit";
@@ -455,58 +455,32 @@ router.get("/companies/:id/dashboard", requireAuth, async (req: any, res): Promi
 
   const companyId = params.data.id;
 
-  const cycles = cycleScope(currentUser, companyId);
+  const scope = cycleScope(currentUser, companyId);
   const actions = actionScope(currentUser, companyId);
   const [totalUsersResult] = await db.select({ count: count() }).from(usersTable).where(and(
     eq(usersTable.companyId, companyId), currentUser.role === "company_user" ? eq(usersTable.id, currentUser.id) : undefined,
   ));
-  const [totalAssessmentsResult] = await db.select({ count: count() }).from(assessmentCyclesTable).where(cycles);
-  const [completedAssessmentsResult] = await db.select({ count: count() }).from(assessmentCyclesTable).where(and(cycles, eq(assessmentCyclesTable.status, "completed")));
+  const [totalAssessmentsResult] = await db.select({ count: count() }).from(assessmentCyclesTable).where(scope);
+  const cycles = await db.select().from(assessmentCyclesTable).where(and(scope, eq(assessmentCyclesTable.status, "completed")));
   const [activeActionsResult] = await db.select({ count: count() }).from(actionsTable).where(and(actions, sql`${actionsTable.status} != 'completed'`));
   const [completedActionsResult] = await db.select({ count: count() }).from(actionsTable).where(and(actions, eq(actionsTable.status, "completed")));
 
   // Domain summaries from latest completed assessment
   const allDomains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
-  const domainSummaries: { domainId: number; domainName: string; averageScore: number | null; band: string | null }[] = allDomains.map(d => ({ domainId: d.id, domainName: d.name, averageScore: null, band: null }));
-
-  const latestCycle = await db.select().from(assessmentCyclesTable)
-    .where(and(cycles, eq(assessmentCyclesTable.status, "completed")))
-    .orderBy(sql`${assessmentCyclesTable.updatedAt} desc`)
-    .limit(1);
-
-  if (latestCycle.length > 0) {
-    const cycleId = latestCycle[0].id;
-    const scoreContext = await questionScoreContext(cycleId);
-    const scores = await db.select().from(scoresTable).where(scoreScope(latestCycle[0]));
-    const domainScoreMap: Record<number, number[]> = {};
-    for (const s of scores) {
-      const domainId = scoreContext.domainByQuestionId[s.assessmentQuestionId];
-      if (domainId) {
-        if (!domainScoreMap[domainId]) domainScoreMap[domainId] = [];
-        domainScoreMap[domainId].push(s.score);
-      }
-    }
-    for (const ds of domainSummaries) {
-      const domainScores = domainScoreMap[ds.domainId];
-      if (domainScores && domainScores.length > 0) {
-        const avg = domainScores.reduce((a, b) => a + b, 0) / domainScores.length;
-        ds.averageScore = Math.round(avg * 100) / 100;
-        ds.band = avg <= 1 ? "Critical" : avg <= 2 ? "Weak" : avg <= 3 ? "Developing" : "Strong";
-      }
-    }
-  }
-
-  const allScores = domainSummaries.flatMap(d => d.averageScore != null ? [d.averageScore] : []);
-  const latestCycleScore = allScores.length > 0 ? Math.round(allScores.reduce((a, b) => a + b, 0) / allScores.length * 100) / 100 : null;
+  const { latest, summary } = await completedAssessments(companyId, cycles);
+  const result = latest && await cycleScores(latest, allDomains);
+  const domainSummaries = (result?.domainScores ?? aggregateDomains(allDomains, {}, []))
+    .map(({ score, ...domain }) => ({ ...domain, averageScore: score }));
 
   res.json(GetCompanyDashboardResponse.parse({
     companyId,
     totalUsers: totalUsersResult.count,
     totalAssessments: totalAssessmentsResult.count,
-    completedAssessments: completedAssessmentsResult.count,
+    completedAssessments: cycles.length,
+    ...summary,
     activeActions: activeActionsResult.count,
     completedActions: completedActionsResult.count,
-    latestCycleScore,
+    latestCycleScore: result?.overallScore ?? null,
     domainSummaries,
   }));
 });

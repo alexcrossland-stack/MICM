@@ -197,6 +197,12 @@ export interface DomainSummary {
 }
 
 export interface CompanyDashboard {
+  /** An undated completion prevents identifying the latest result. */
+  completionDateNeedsReview?: boolean;
+  /** @nullable */
+  latestAssessmentId?: number | null;
+  /** @nullable */
+  latestCompletedAt?: string | null;
   companyId: number;
   totalUsers: number;
   totalAssessments: number;
@@ -539,6 +545,12 @@ export interface CreateCriterionNoteBody {
 }
 
 export interface RadarSeries {
+  /** An undated completion prevents identifying the latest result. */
+  completionDateNeedsReview?: boolean;
+  /** @nullable */
+  latestAssessmentId?: number | null;
+  /** @nullable */
+  latestCompletedAt?: string | null;
   questionSetSignature?: string;
   label: string;
   scores: (number | null)[];
@@ -562,7 +574,11 @@ export interface CycleProgress {
   overallScore?: number | null;
 }
 
+/**
+ * Dated completed cycles only, oldest first. Undated completions require review and are not ranked.
+ */
 export interface ProgressData {
+  completionDateNeedsReview?: boolean;
   cycles: CycleProgress[];
 }
 
@@ -757,6 +773,12 @@ export interface ActionsSummary {
 }
 
 export interface CompanyReport {
+  /** An undated completion prevents identifying the latest result. */
+  completionDateNeedsReview?: boolean;
+  /** @nullable */
+  latestAssessmentId?: number | null;
+  /** @nullable */
+  latestCompletedAt?: string | null;
   company: Company;
   assessmentCycles: AssessmentCycle[];
   latestResults?: AssessmentResults;
@@ -766,6 +788,12 @@ export interface CompanyReport {
 }
 
 export interface CompanyReportSummary {
+  /** An undated completion prevents identifying the latest result. */
+  completionDateNeedsReview?: boolean;
+  /** @nullable */
+  latestAssessmentId?: number | null;
+  /** @nullable */
+  latestCompletedAt?: string | null;
   companyId: number;
   companyName: string;
   /** @nullable */
@@ -852,6 +880,10 @@ export interface ProgrammeKPIs {
 }
 
 export interface CompanyHeatmapRow {
+  /** An undated completion prevents identifying the latest result. */
+  completionDateNeedsReview?: boolean;
+  /** @nullable */
+  latestAssessmentId?: number | null;
   companyId: number;
   companyName: string;
   /** @nullable */

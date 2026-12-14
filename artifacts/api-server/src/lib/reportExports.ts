@@ -101,15 +101,20 @@ function buildCompanyReportCsv(composition: ReportComposition) {
     ]);
   }
 
+  const { latestAssessmentId, latestAssessmentName, completionLabel } = composition.coverSummary;
+  rows.push([
+    composition.template, "assessment", String(composition.coverSummary.companyId), composition.coverSummary.companyName,
+    String(latestAssessmentId ?? ""), latestAssessmentName ?? "", completionLabel, "", "", "", "Score scale: 0-4", "",
+  ]);
   for (const domainScore of composition.maturityOverview.domainScores) {
     rows.push([
       composition.template,
       "domain_findings",
       String(composition.coverSummary.companyId),
       composition.coverSummary.companyName,
-      "",
-      composition.coverSummary.latestAssessmentName ?? "",
-      "",
+      String(latestAssessmentId ?? ""),
+      latestAssessmentName ?? "",
+      completionLabel,
       String(domainScore.domainId),
       domainScore.domainName,
       domainScore.score == null ? "" : String(domainScore.score),
@@ -118,6 +123,11 @@ function buildCompanyReportCsv(composition: ReportComposition) {
     ]);
   }
 
+  const { openActions } = composition.coverSummary;
+  rows.push([
+    composition.template, "action_summary", String(composition.coverSummary.companyId), composition.coverSummary.companyName,
+    "", "Open actions", "", "", "", "", `${openActions} open action${openActions === 1 ? "" : "s"} across the company`, "",
+  ]);
   if (composition.includedSections.includes("action_roadmap")) {
     for (const action of composition.actionRoadmap.priorityActions) {
       rows.push([
@@ -183,6 +193,9 @@ function buildCompanyReportWorkbook(composition: ReportComposition) {
         ["Template", composition.templateLabel],
         ["Company", composition.coverSummary.companyName],
         ["Latest assessment", composition.coverSummary.latestAssessmentName ?? ""],
+        ["Assessment ID", composition.coverSummary.latestAssessmentId ?? ""],
+        ["Completed", composition.coverSummary.completionLabel],
+        ["Score scale", "0-4"],
         ["Overall score", composition.maturityOverview.overallScore ?? ""],
         ["Completed assessments", composition.coverSummary.completedAssessments],
         ["Open actions", composition.coverSummary.openActions],
@@ -222,7 +235,7 @@ function buildCompanyReportWorkbook(composition: ReportComposition) {
       ],
     },
   ];
-  if (composition.actionRoadmap.totalActions > 0) {
+  if (composition.actionRoadmap.priorityActions.length > 0) {
     sheets.push({
       name: "Actions",
       rows: [
@@ -383,8 +396,10 @@ function buildPdfCoverPage(composition: ReportComposition): PdfCommand[] {
   metricCard(commands, 214, 470, "Completed assessments", String(composition.coverSummary.completedAssessments));
   metricCard(commands, 374, 470, "Open actions", String(composition.coverSummary.openActions));
   metricCard(commands, 54, 360, "Evidence notes", String(composition.coverSummary.evidenceNotes));
-  metricCard(commands, 214, 360, "Latest assessment", composition.coverSummary.latestAssessmentName ?? "Not available");
+  metricCard(commands, 214, 360, "Latest assessment ID", String(composition.coverSummary.latestAssessmentId ?? "Not available"));
   metricCard(commands, 374, 360, "Sector", composition.coverSummary.sector ?? "Not provided");
+  commands.push(text(composition.coverSummary.completionLabel, 54, 332, 11, "regular", PDF_WHITE));
+  addWrappedText(commands, composition.coverSummary.latestAssessmentName ?? "", 54, 308, 72, 14, 11, "bold", PDF_WHITE);
 
   addWrappedText(
     commands,
@@ -430,7 +445,7 @@ function buildPdfMaturityOverviewPage(composition: ReportComposition): PdfComman
   const commands = pageScaffold("Maturity overview", composition);
   commands.push(text("Overall score", PDF_MARGIN_X, 656, 11, "bold", PDF_MUTED));
   commands.push(text(scoreText(composition.maturityOverview.overallScore), PDF_MARGIN_X, 620, 32, "bold", PDF_BLUE));
-  commands.push(text("Score scale: 0 traditional baseline to 4 excellence.", PDF_MARGIN_X, 594, 10, "regular", PDF_MUTED));
+  commands.push(text("Score scale: 0-4 (traditional baseline to excellence).", PDF_MARGIN_X, 594, 10, "regular", PDF_MUTED));
 
   let y = 540;
   for (const domain of composition.maturityOverview.domainScores.slice(0, 8)) {
@@ -438,7 +453,7 @@ function buildPdfMaturityOverviewPage(composition: ReportComposition): PdfComman
     commands.push(text(domain.domainName, PDF_MARGIN_X, y + 4, 10, "bold", PDF_TEXT));
     commands.push(rect(236, y, 230, 10, PDF_LIGHT_GREY));
     commands.push(rect(236, y, Math.max(0, Math.min(4, score)) * 57.5, 10, scoreColor(domain.score ?? null)));
-    commands.push(text(domain.score == null ? "Not scored" : `${domain.score.toFixed(1)} / 4`, 484, y + 1, 9, "regular", PDF_TEXT));
+    commands.push(text(domain.score == null ? "Not scored" : scoreText(domain.score), 484, y + 1, 9, "regular", PDF_TEXT));
     y -= 32;
   }
   return commands;
@@ -450,7 +465,7 @@ function buildPdfDomainFindingsPage(composition: ReportComposition): PdfCommand[
   for (const finding of composition.domainFindings.slice(0, 10)) {
     commands.push(rect(PDF_MARGIN_X, y - 8, 520, 1, PDF_LIGHT_GREY));
     commands.push(text(finding.domainName, PDF_MARGIN_X, y, 11, "bold", PDF_TEXT));
-    commands.push(text(finding.score == null ? "Not scored" : `${finding.score.toFixed(1)} / 4 - ${finding.band ?? "Unbanded"}`, 420, y, 9, "regular", scoreColor(finding.score ?? null)));
+    commands.push(text(finding.score == null ? "Not scored" : `${scoreText(finding.score)} - ${finding.band ?? "Unbanded"}`, 420, y, 9, "regular", scoreColor(finding.score ?? null)));
     y = addWrappedText(commands, finding.finding, PDF_MARGIN_X, y - 18, 86, 13, 9, "regular", PDF_MUTED) - 10;
     if (y < 110) break;
   }
@@ -459,12 +474,15 @@ function buildPdfDomainFindingsPage(composition: ReportComposition): PdfCommand[
 
 function buildPdfActionAndEvidencePage(composition: ReportComposition): PdfCommand[] {
   const commands = pageScaffold("Action roadmap", composition);
-  commands.push(text(`${composition.actionRoadmap.totalActions} total actions`, PDF_MARGIN_X, 656, 12, "bold", PDF_TEXT));
+  commands.push(text(`Company-wide: ${composition.actionRoadmap.totalActions} total actions`, PDF_MARGIN_X, 656, 12, "bold", PDF_TEXT));
   commands.push(text(statusSummary(composition.actionRoadmap.byStatus), PDF_MARGIN_X, 636, 10, "regular", PDF_MUTED));
 
   let y = 596;
   if (composition.actionRoadmap.priorityActions.length === 0) {
-    commands.push(text("No open priority actions are currently listed.", PDF_MARGIN_X, y, 10, "regular", PDF_MUTED));
+    const message = composition.coverSummary.openActions
+      ? "All open actions are linked to other assessments."
+      : "No open actions.";
+    commands.push(text(message, PDF_MARGIN_X, y, 10, "regular", PDF_MUTED));
     y -= 34;
   } else {
     for (const action of composition.actionRoadmap.priorityActions.slice(0, 6)) {
@@ -634,7 +652,7 @@ function wrapText(value: string, maxChars: number) {
 }
 
 function scoreText(score: number | null | undefined) {
-  return score == null ? "Not available" : `${score.toFixed(1)} / 4`;
+  return score == null ? "Not available" : `${score.toFixed(2)} / 4`;
 }
 
 function scoreColor(score: number | null) {
@@ -647,7 +665,7 @@ function scoreColor(score: number | null) {
 function statusSummary(byStatus: Record<string, number>) {
   const entries = Object.entries(byStatus);
   if (entries.length === 0) return "No actions are currently recorded.";
-  return entries.map(([status, count]) => `${status}: ${count}`).join(" | ");
+  return entries.map(([status, count]) => `${status.replaceAll("_", " ")}: ${count}`).join(" | ");
 }
 
 function escapeCsvCell(value: string) {

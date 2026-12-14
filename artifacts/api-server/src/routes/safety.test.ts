@@ -2,7 +2,7 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../app";
 import { sanitizeAuditMetadata } from "../lib/audit";
-import { composeCompanyReport } from "../lib/reportComposition";
+import { companyActionTotals, composeCompanyReport } from "../lib/reportComposition";
 
 type Row = Record<string, any>;
 type TableRef = { __name: string; [key: string]: any };
@@ -264,6 +264,7 @@ const mock = vi.hoisted(() => {
     state.rows = seedRows();
     state.rows.criteria.forEach(q => { q.isIncluded = true; });
     state.rows.assessmentQuestions = state.rows.assessmentCycles.flatMap(cycle => {
+      cycle.completedAt = cycle.status === "completed" ? cloneDate(now) : null;
       Object.assign(cycle, { questionsVersion: 1, questionsOrigin: "legacy_backfill", questionsLockedAt: cycle.status === "draft" ? null : cloneDate(now) });
       return state.rows.criteria.map(criterion => {
         const category = state.rows.categories.find(c => c.id === criterion.categoryId)!;
@@ -758,6 +759,10 @@ describe("saved assessment questions", () => {
   });
 
   it("completes a customised assessment using only included questions, including custom evidence and exports", async () => {
+    // The simulated completion transaction runs on 1 January 2026.
+    Object.assign(mock.state.rows.assessmentCycles.find(c => c.id === 103)!, {
+      createdAt: new Date("2025-12-01"), completedAt: new Date("2025-12-15"), updatedAt: new Date("2026-02-01"),
+    });
     const set = await getSet();
     const saved = await saveSet([...set.questions.map((q: Row) => ({ ...q, isIncluded: false })), { categoryId: 1, name: "QA custom question", description: "Custom supporting text", baselineDescription: "QA baseline", excellenceDescription: "QA excellence", orderIndex: 0, isIncluded: true }]);
     expect(saved.status).toBe(200);
@@ -774,8 +779,6 @@ describe("saved assessment questions", () => {
     expect((await request(app).patch("/api/assessments/101").send({ status: "completed", expectedQuestionsVersion: 2 })).status).toBe(200);
     const results = await request(app).get("/api/assessments/101/results");
     expect(results.body.aggregateScores).toEqual(expect.arrayContaining([expect.objectContaining({ domainId: 1, score: 4 }), expect.objectContaining({ domainId: 2, score: null })]));
-    mock.state.rows.assessmentCycles.find(c => c.id === 101)!.createdAt = new Date("2027-01-01T00:00:00Z");
-    mock.state.rows.assessmentCycles.find(c => c.id === 101)!.updatedAt = new Date("2027-01-01T00:00:00Z");
     for (const format of ["csv", "pdf", "xlsx"]) {
       const response = await request(app).get(`/api/reports/company/1/export?template=operational_detail&format=${format}`);
       expect(response.status).toBe(200);
@@ -1614,7 +1617,7 @@ describe("assigned work scope", () => {
     signInAs(companyId === 1 ? "clerk-user-a" : "clerk-user-b");
     const ids = companyId === 1 ? [102, 103] : [201, 202];
     expect((await read("assessments")).map((c: Row) => c.id)).toEqual(ids);
-    expect((await read("scores/progress?companyId=" + companyId)).cycles.map((c: Row) => c.assessmentId)).toEqual(ids);
+    expect((await read("scores/progress?companyId=" + companyId)).cycles.map((c: Row) => c.assessmentId)).toEqual([ids[1]]);
     expect((await read("actions")).map((a: Row) => a.id)).toEqual([companyId]);
     expect(await read("actions/summary?companyId=" + companyId)).toMatchObject({ total: 1, completed: 0 });
     expect(await read("companies/" + companyId + "/dashboard")).toMatchObject({
@@ -1624,7 +1627,8 @@ describe("assigned work scope", () => {
     expect(await read("assessments")).toEqual([]);
     expect((await read("scores/progress?companyId=" + companyId)).cycles).toEqual([]);
     expect(await read("companies/" + companyId + "/dashboard")).toMatchObject({
-      totalAssessments: 0, completedAssessments: 0, latestCycleScore: null, activeActions: 0, completedActions: 1,
+      totalAssessments: 0, completedAssessments: 0, latestAssessmentId: null, latestCompletedAt: null,
+      latestCycleScore: null, activeActions: 0, completedActions: 1,
     });
     expect(await read("actions/" + (10 + companyId))).toMatchObject({ assessmentId: null });
     expect(await read("actions?assessmentId=" + ids[1])).toEqual([]);
@@ -1638,7 +1642,78 @@ describe("assigned work scope", () => {
     await request(app).get("/api/companies/1/users").expect(403);
     expect(await read("users/3")).toMatchObject({ id: 3 });
     expect((await read("scores/radar?assessmentId=103&compareAssessmentIds=101,102,202")).series.map((s: Row) => s.label))
-      .toEqual(["A Complete", "A Active"]);
+      .toEqual(["A Complete", "A Active (provisional)"]);
+  });
+
+  it("scopes the candidates before ranking or flagging an undated completion", async () => {
+    const hidden = mock.state.rows.assessmentCycles.find(c => c.id === 101)!;
+    hidden.status = "completed";
+    for (const date of [new Date("2026-05-01"), null]) {
+      hidden.completedAt = date;
+      expect(await read("companies/1/dashboard")).toMatchObject({
+        totalAssessments: 2, completedAssessments: 1, latestAssessmentId: 103,
+        latestCycleScore: 2.25, completionDateNeedsReview: false,
+      });
+      expect(await read("scores/progress?companyId=1")).toMatchObject({
+        completionDateNeedsReview: false, cycles: [{ assessmentId: 103, overallScore: 2.25 }],
+      });
+    }
+    signInAs("clerk-admin-a");
+    expect(await read("companies/1/dashboard")).toMatchObject({
+      completedAssessments: 2, latestAssessmentId: null, completionDateNeedsReview: true,
+    });
+  });
+
+  it("rounds completed results once across all six snapshot answers without revealing the global scorer", async () => {
+    const { assessmentQuestions, scores } = mock.state.rows;
+    // Only this snapshot places the third criterion in Strategy, not the live catalogue.
+    const first = assessmentQuestions.find(q => q.id === 1031)!;
+    Object.assign(assessmentQuestions.find(q => q.id === 1033)!, {
+      domainId: first.domainId, domainName: first.domainName, domainOrder: first.domainOrder,
+      categoryId: first.categoryId, categoryName: first.categoryName, categoryOrder: first.categoryOrder,
+    });
+    for (const [userId, values] of [[3, [0, 0, 2]], [1, [0, 0, 3]]] as const) {
+      values.forEach((value, i) => {
+        scores.find(s => s.userId === userId && s.assessmentQuestionId === 1031 + i)!.score = value;
+      });
+    }
+
+    const results = await read("assessments/103/results");
+    expect(results.aggregateScores.map((d: Row) => d.score)).toEqual([0.83, null]);
+    expect(results.userScores.map((u: Row) => u.userId)).toEqual([3]);
+    expect(results.userScores[0].domainScores[0].score).toBe(0.67);
+    expect((await read("scores/radar?assessmentId=103")).series[0].scores).toEqual([0.83, null]);
+    signInAs("clerk-admin-a");
+    expect((await read("reports/company/1")).latestResults.aggregateScores).toEqual(results.aggregateScores);
+  });
+
+  it("keeps equal respondent weighting for partial active results", async () => {
+    const { assessmentAssignees, scores } = mock.state.rows;
+    assessmentAssignees.push({ ...assessmentAssignees[0], id: 50, userId: 1 });
+    for (const [userId, assessmentQuestionId, score] of [[3, 1021, 0], [3, 1022, 0], [1, 1021, 4]]) {
+      scores.push({ ...scores[0], id: 10000 + scores.length, assessmentId: 102, userId, assessmentQuestionId, score });
+    }
+    const results = await read("assessments/102/results");
+    expect(results.aggregateScores.map((d: Row) => d.score)).toEqual([2, null]);
+    expect(results.userScores.map((u: Row) => u.userId)).toEqual([3]);
+  });
+
+  it("uses only authorised contributors across reports, exports and programme benchmarks", async () => {
+    const { criterionNotes } = mock.state.rows;
+    criterionNotes.push({ ...criterionNotes[0], id: 4, authorUserId: 1, note: "Global evidence" });
+    signInAs("clerk-admin-a");
+    const report = await read("reports/company/1");
+    expect(report.progressData.cycles).toMatchObject([{ assessmentId: 103, overallScore: 2.25 }]);
+    expect(report.latestResults.criterionNotes.map((n: Row) => n.authorUserId)).toEqual([2]);
+    expect(report.assessmentCycles.find((c: Row) => c.id === 103).completedUserIds.sort()).toEqual([2, 3]);
+    const csv = await request(app).get("/api/reports/company/1/export?template=operational_detail").expect(200);
+    expect(csv.text).toContain("1,Strategy,2,Weak,2.25");
+    expect(csv.text).not.toMatch(/Global evidence|Foreign author|Hidden score|Super Admin/);
+    signInAs("clerk-super");
+    expect((await read("reports/cross-company-radar?companyIds=1")).series[0].scores).toEqual([2, 2.5]);
+    expect((await read("reports/superadmin")).companySummaries.find((c: Row) => c.companyId === 1).latestOverallScore).toBe(2.25);
+    expect((await read("reports/programme")).heatmap.find((c: Row) => c.companyId === 1).overallScore).toBe(2.25);
+    expect((await read("reports/company/1")).criterionNotes.map((n: Row) => n.authorUserId).sort()).toEqual([1, 2]);
   });
 
   it.each([
@@ -1971,7 +2046,7 @@ describe("criterion evidence notes", () => {
     expect(reportResponse.status).toBe(200);
     expect(reportResponse.body.criterionNotes).toHaveLength(1);
 
-    const composition = composeCompanyReport(reportResponse.body, "operational_detail", "company_admin");
+    const composition = composeCompanyReport(reportResponse.body, "operational_detail", "company_admin", companyActionTotals(reportResponse.body.actions));
     expect(composition.coverSummary.evidenceNotes).toBe(1);
     expect(composition.executiveSummary.bullets).toContain("1 criterion evidence note is available for review context.");
   });
@@ -1980,6 +2055,131 @@ describe("criterion evidence notes", () => {
 describe("dashboard, report, and analytics smoke coverage", () => {
   beforeEach(() => {
     mock.reset();
+  });
+
+  const completion = "2026-03-01T00:00:00.000Z";
+
+  function seedReportingCycles() {
+    const { assessmentCycles, assessmentQuestions, scores, criterionNotes, actions, assessmentAssignees } = mock.state.rows;
+    Object.assign(assessmentCycles.find(c => c.id === 103)!, { completedAt: new Date(completion) });
+    Object.assign(assessmentCycles.find(c => c.id === 101)!, {
+      status: "completed", name: "Renamed history", createdAt: new Date("2026-02-01"),
+      completedAt: new Date("2026-02-15"), updatedAt: new Date("2026-05-01"),
+    });
+    assessmentQuestions.find(q => q.id === 1011)!.name = "Historical wording";
+    assessmentAssignees.push({ assessmentId: 101, userId: 3, completedAt: new Date("2026-02-15") });
+    assessmentAssignees.push({ assessmentId: 103, userId: 1, completedAt: new Date(completion) });
+    scores.splice(0, 3);
+    for (const [assessmentId, userId, values] of [
+      [103, 3, [0, 2, 2]], [103, 1, [2, 4, 2]], [101, 3, [0, 0, 0]], [102, 3, [4, 4, 4]],
+    ] as const) {
+      values.forEach((score, i) => scores.push({ assessmentId, userId, assessmentQuestionId: assessmentId * 10 + i + 1, score }));
+    }
+    for (const assessmentId of [101, 102]) {
+      criterionNotes.push({ ...criterionNotes[0], assessmentId, assessmentQuestionId: assessmentId * 10 + 1, note: "Other cycle evidence" });
+      actions.push({ ...actions[0], assessmentId, title: "Other cycle action" });
+    }
+  }
+
+  it("selects the same completed snapshot, scores and evidence on every latest surface", async () => {
+    seedReportingCycles();
+    const latest = { latestAssessmentId: 103, latestCompletedAt: completion, completionDateNeedsReview: false };
+    const get = async (path: string) => (await request(app).get("/api/" + path).expect(200)).body;
+    const dashboard = await get("companies/1/dashboard");
+    expect(dashboard).toMatchObject({ ...latest, latestCycleScore: 2 });
+    expect(dashboard.domainSummaries.map((d: Row) => d.averageScore)).toEqual([2, 2]);
+    const report = await get("reports/company/1");
+    expect(report.latestResults).toMatchObject({ assessmentId: 103, aggregateScores: [{ score: 2 }, { score: 2 }] });
+    expect(report.criterionNotes.map((n: Row) => n.assessmentId)).toEqual([103]);
+    expect(report.actions.map((a: Row) => a.assessmentId)).toEqual([103]);
+    expect(report.progressData.cycles).toMatchObject([
+      { assessmentId: 101, overallScore: 0 }, { assessmentId: 103, completedAt: completion, overallScore: 2 },
+    ]);
+    expect(report.progressData.cycles[0].questionSetSignature).not.toBe(report.progressData.cycles[1].questionSetSignature);
+    expect(await get("scores/progress?companyId=1")).toEqual(report.progressData);
+    expect((await get("reports/superadmin")).companySummaries[0]).toMatchObject({ ...latest, latestOverallScore: 2 });
+    expect((await get("reports/cross-company-radar?companyIds=1")).series[0]).toMatchObject({ ...latest, scores: [2, 2] });
+    expect((await get("scores/radar?assessmentId=103")).series[0].scores).toEqual([2, 2]);
+    expect((await get("scores/radar?assessmentId=102")).series[0].label).toMatch(/provisional/i);
+    const programme = await get("reports/programme");
+    expect(programme.heatmap.find((r: Row) => r.companyId === 1)).toMatchObject({ ...latest, overallScore: 2 });
+    expect(programme.domainBenchmarks[0].averageScore).toBe(1.75);
+  });
+
+  it("breaks completion ties by ID, even when the lower ID was edited later", async () => {
+    seedReportingCycles();
+    mock.state.rows.assessmentCycles.find(c => c.id === 101)!.completedAt = new Date(completion);
+    const { body } = await request(app).get("/api/reports/company/1").expect(200);
+    expect(body.latestResults.assessmentId).toBe(103);
+    expect(body.progressData.cycles.map((c: Row) => c.assessmentId)).toEqual([101, 103]);
+  });
+
+  it("uses only a unique scoped completion audit, without backfilling or guessing a winner", async () => {
+    seedReportingCycles();
+    const cycle = mock.state.rows.assessmentCycles.find(c => c.id === 103)!;
+    cycle.completedAt = null;
+    const audit = { eventType: "assessment.status_changed", targetType: "assessment", targetId: "103",
+      companyId: 1, createdAt: new Date(completion), metadata: { previousStatus: "active", nextStatus: "completed" } };
+    mock.state.rows.auditLogs.push(audit, { ...audit, companyId: 2 });
+    const report = async () => (await request(app).get("/api/reports/company/1").expect(200)).body;
+    expect((await report()).progressData.cycles.at(-1)).toMatchObject({ assessmentId: 103, completedAt: completion });
+    expect(cycle.completedAt).toBeNull();
+    mock.state.rows.auditLogs.push({ ...audit });
+    const ambiguous = await report();
+    expect(ambiguous.completionDateNeedsReview).toBe(true);
+    expect(ambiguous.latestResults).toBeUndefined();
+    expect(ambiguous.criterionNotes).toEqual([]);
+    expect(ambiguous.progressData.cycles.map((c: Row) => c.assessmentId)).toEqual([101]);
+    const csv = await request(app).get("/api/reports/company/1/export").expect(200);
+    expect(csv.text).toContain("Completion date needs review");
+    expect(csv.text).not.toMatch(/domain_findings|evidence_note/);
+    const programme = (await request(app).get("/api/reports/programme").expect(200)).body;
+    expect(programme.heatmap.find((r: Row) => r.companyId === 1)).toMatchObject({ completionDateNeedsReview: true, overallScore: null });
+    expect(programme.domainBenchmarks[0].companiesScored).toBe(1);
+  });
+
+  it("returns empty results, not a provisional score or a validation error, without completions", async () => {
+    mock.state.rows.assessmentCycles.find(c => c.id === 103)!.status = "active";
+    const { body } = await request(app).get("/api/reports/company/1").expect(200);
+    expect(body).toMatchObject({ progressData: { cycles: [] }, criterionNotes: [], completionDateNeedsReview: false });
+    expect(body.latestResults).toBeUndefined();
+  });
+
+  it.each(["board_ready", "executive_summary", "operational_detail"])("renders the selected result in every %s export", async template => {
+    seedReportingCycles();
+    signInAs("clerk-admin-a");
+    // Only a previous cycle has outstanding work. Another tenant also has an open action.
+    for (const action of mock.state.rows.actions.filter(a => a.companyId === 1)) {
+      action.status = action.assessmentId === 101 ? "on_hold" : "completed";
+    }
+    const report = (await request(app).get("/api/reports/company/1").expect(200)).body;
+    expect(report.actions).toMatchObject([{ assessmentId: 103, status: "completed" }]);
+    for (const format of ["csv", "pdf", "xlsx"]) {
+      const response = await request(app).get("/api/reports/company/1/export").query({ template, format })
+        .buffer(true).parse((res, callback) => {
+          const chunks: Buffer[] = [];
+          res.on("data", chunk => chunks.push(Buffer.from(chunk)));
+          res.on("end", () => callback(null, Buffer.concat(chunks)));
+        }).expect(200);
+      const output = response.body.toString("utf8");
+      expect(output).toContain("A Complete");
+      expect(output).toContain(completion);
+      expect(output).toContain("0-4");
+      expect(output).not.toMatch(/Other cycle|Renamed history|Historical wording|Super Admin benchmarking context/);
+      if (format === "csv") expect(output).toContain("action_summary,1,Acme Precision,,Open actions,");
+      expect(output).toContain("1 open action");
+      if (format === "pdf" && template !== "executive_summary") {
+        expect(output).toContain("3 total actions");
+        expect(output).toContain("on hold: 1");
+        expect(output).toContain("All open actions are linked to other assessments.");
+      }
+      if (format === "xlsx") expect(output).toMatch(/Open actions<\/t>.*?<v>1<\/v>/);
+      if (format === "csv") expect(output).toContain("103,A Complete," + completion + ",1,Strategy,2,Weak,2");
+      if (format === "pdf") expect(output).toContain("2.00 / 4");
+      if (format === "xlsx") expect(output).toMatch(/Strategy<\/t>.*?<v>2<\/v>/);
+      if (template !== "executive_summary" || format !== "pdf") expect(output).toContain("Customer evidence reviewed");
+      if (template === "operational_detail") expect(output).toContain("Strategy criterion 1");
+    }
   });
 
   it("smoke-tests company-scoped dashboard and report endpoints", async () => {
@@ -2132,7 +2332,7 @@ describe("dashboard, report, and analytics smoke coverage", () => {
     const reportResponse = await request(app).get("/api/reports/company/1");
     expect(reportResponse.status).toBe(200);
 
-    const composition = composeCompanyReport(reportResponse.body, "board_ready", "super_admin");
+    const composition = composeCompanyReport(reportResponse.body, "board_ready", "super_admin", companyActionTotals(reportResponse.body.actions));
     expect(composition.templateLabel).toBe("Board-ready report");
     expect(composition.coverSummary.companyName).toBe("Acme Precision");
     expect(composition.executiveSummary.bullets.length).toBeGreaterThan(0);
@@ -2159,7 +2359,7 @@ describe("dashboard, report, and analytics smoke coverage", () => {
 
     const progressResponse = await request(app).get("/api/scores/progress").query({ companyId: 1 });
     expect(progressResponse.status).toBe(200);
-    expect(progressResponse.body.cycles.map((cycle: any) => cycle.assessmentId)).toEqual([101, 102, 103]);
+    expect(progressResponse.body.cycles.map((cycle: any) => cycle.assessmentId)).toEqual([103]);
 
     expect((await request(app).get("/api/scores/progress").query({ companyId: 2 })).status).toBe(403);
 

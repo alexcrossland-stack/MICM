@@ -1,6 +1,5 @@
 import { Router, type IRouter } from "express";
-import { db, loadAssessmentQuestions } from "@workspace/db";
-import { usersTable, scoresTable, assessmentCyclesTable, domainsTable, assessmentAssigneesTable } from "@workspace/db";
+import { db, loadAssessmentQuestions, usersTable, scoresTable, assessmentCyclesTable, domainsTable, assessmentAssigneesTable } from "@workspace/db";
 import { eq, and, inArray } from "drizzle-orm";
 import {
   ListScoresResponse,
@@ -14,6 +13,7 @@ import {
 } from "@workspace/api-zod";
 import { cycleScope, participantIds, scoreScope } from "../lib/workScope";
 import { requireAuth } from "./auth";
+import { aggregateDomains, completedAssessments, completedProgress } from "../lib/completedAssessment";
 import { authorizeQuestions, checkQuestionsVersion, QuestionError, questionScoreContext, questionRoute, resolveQuestion } from "../lib/assessmentQuestions";
 
 const router: IRouter = Router();
@@ -158,19 +158,12 @@ router.get("/scores/radar", requireAuth, async (req: any, res): Promise<void> =>
       scoreScope(cycle), overlay ? inArray(scoresTable.userId, users.map(u => u.id)) : undefined,
     ));
     for (const user of overlay ? users : [null]) {
-      const domainMap: Record<number, number[]> = {};
-      for (const s of scores) {
-        if (user && s.userId !== user.id) continue;
-        const domainId = context.domainByQuestionId[s.assessmentQuestionId];
-        if (domainId) (domainMap[domainId] ??= []).push(s.score);
-      }
+      const name = user ? [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email : cycle.name;
+      const answers = user ? scores.filter(score => score.userId === user.id) : scores;
       series.push({
-        label: user ? [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email : cycle.name,
+        label: cycle.status === "completed" ? name : name + " (provisional)",
         questionSetSignature: context.signature,
-        scores: allDomains.map(d => {
-          const values = domainMap[d.id];
-          return values ? Math.round(values.reduce((a, b) => a + b, 0) / values.length * 100) / 100 : null;
-        }),
+        scores: aggregateDomains(allDomains, context.domainByQuestionId, answers).map(d => d.score),
         color: COLORS[series.length % COLORS.length],
       });
     }
@@ -193,41 +186,10 @@ router.get("/scores/progress", requireAuth, async (req: any, res): Promise<void>
     return;
   }
 
-  const cycles = await db.select().from(assessmentCyclesTable).where(cycleScope(currentUser, companyId)).orderBy(assessmentCyclesTable.createdAt);
-  const allDomains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
-
-  const cycleProgressData = [];
-  for (const cycle of cycles) {
-    const scoreContext = await questionScoreContext(cycle.id);
-    const scores = await db.select().from(scoresTable).where(scoreScope(cycle));
-    const domainMap: Record<number, number[]> = {};
-    for (const s of scores) {
-      const dId = scoreContext.domainByQuestionId[s.assessmentQuestionId];
-      if (dId) { if (!domainMap[dId]) domainMap[dId] = []; domainMap[dId].push(s.score); }
-    }
-    const domainScores = allDomains.map(d => {
-      const arr = domainMap[d.id];
-      const avg = arr && arr.length > 0 ? Math.round(arr.reduce((a: number, b: number) => a + b, 0) / arr.length * 100) / 100 : null;
-      return {
-        domainId: d.id,
-        domainName: d.name,
-        score: avg,
-        band: avg != null ? (avg <= 1 ? "Critical" : avg <= 2 ? "Weak" : avg <= 3 ? "Developing" : "Strong") : null,
-      };
-    });
-    const validScores = domainScores.filter(d => d.score != null).map(d => d.score as number);
-    const overallScore = validScores.length > 0 ? Math.round(validScores.reduce((a, b) => a + b, 0) / validScores.length * 100) / 100 : null;
-    cycleProgressData.push({
-      assessmentId: cycle.id,
-      assessmentName: cycle.name,
-      questionSetSignature: scoreContext.signature,
-      completedAt: cycle.updatedAt instanceof Date ? cycle.updatedAt.toISOString() : cycle.updatedAt,
-      domainScores,
-      overallScore,
-    });
-  }
-
-  res.json(GetProgressOverTimeResponse.parse({ cycles: cycleProgressData }));
+  const cycles = await db.select().from(assessmentCyclesTable)
+    .where(and(cycleScope(currentUser, companyId), eq(assessmentCyclesTable.status, "completed")));
+  const selection = await completedAssessments(companyId, cycles);
+  res.json(GetProgressOverTimeResponse.parse(await completedProgress(selection)));
 });
 
 export default router;

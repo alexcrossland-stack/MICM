@@ -30,7 +30,7 @@ export function ScoreBandText({ score }: { score: number | null }) {
     : score <= 2 ? "text-orange-600 dark:text-orange-400"
     : score <= 3 ? "text-yellow-600 dark:text-yellow-400"
     : "text-green-600 dark:text-green-400";
-  return <span className={`text-sm font-semibold ${cls}`}>{band} ({score.toFixed(1)})</span>;
+  return <span className={`text-sm font-semibold ${cls}`}>{band} ({score.toFixed(2)})</span>;
 }
 
 export function StatusBadge({ status }: { status: string }) {
@@ -116,11 +116,15 @@ export function AssessmentMultiSelect({
                     {checked && (
                       <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: CHART_COLORS[colorIdx % CHART_COLORS.length] }} />
                     )}
-                    <span className="text-sm font-medium leading-tight">{a.name}</span>
+                    <span className="text-sm font-medium leading-tight">
+                      {a.name}{assessments.some(other => other.id !== a.id && other.name === a.name) && ` (#${a.id})`}
+                    </span>
                     <StatusBadge status={a.status} />
                   </div>
                   <div className="flex flex-wrap gap-x-3 mt-0.5 text-xs text-muted-foreground">
-                    {a.endDate ? (
+                    {a.completedAt ? (
+                      <span>Completed {a.completedAt.slice(0, 10)}</span>
+                    ) : a.endDate ? (
                       <span>Ended {formatDate(a.endDate)}</span>
                     ) : a.startDate ? (
                       <span>Started {formatDate(a.startDate)}</span>
@@ -221,13 +225,18 @@ export function CompanyMultiSelect({
   );
 }
 
+export type RadarOverlayData = {
+  domains: string[];
+  series: (RadarData["series"][number] & { assessmentId?: number })[];
+};
+
 export function OverlayRadarAndTable({
   radarData,
   isLoading,
   emptyMessage = "Select items to view the radar chart.",
   chartHeight = 300,
 }: {
-  radarData: RadarData | undefined;
+  radarData: RadarOverlayData | undefined;
   isLoading: boolean;
   emptyMessage?: string;
   chartHeight?: number;
@@ -246,27 +255,39 @@ export function OverlayRadarAndTable({
     );
   }
 
+  const series = radarData.series.map((item, index) => {
+    const id = item.assessmentId ?? item.latestAssessmentId;
+    const duplicate = radarData.series.some((other, i) => i !== index && item.label === other.label);
+    return {
+      ...item,
+      key: id == null ? `series-${index}` : `assessment-${id}`,
+      label: duplicate && id != null ? `${item.label} (#${id})` : item.label,
+    };
+  });
   const chartData = radarData.domains.map((domain, i) => {
     const point: Record<string, string | number | null> = { domain };
-    for (const s of radarData.series) {
-      point[s.label] = s.scores[i] ?? null;
+    for (const s of series) {
+      point[s.key] = s.scores[i] ?? null;
     }
     return point;
   });
 
   return (
     <div className="grid lg:grid-cols-2 gap-6">
+      {series.filter(s => s.completionDateNeedsReview).map(s => (
+        <p key={s.key} role="status" className="lg:col-span-2 text-sm text-amber-700">{s.label}: Completion date needs review</p>
+      ))}
       {differentQuestionSets(radarData.series) && <p role="status" className="lg:col-span-2 text-sm text-amber-700">These assessments use different question sets. Scores are shown separately and are not a like-for-like comparison.</p>}
       <ResponsiveContainer width="100%" height={chartHeight}>
         <RadarChart data={chartData}>
           <PolarGrid stroke="hsl(var(--border))" />
           <PolarAngleAxis dataKey="domain" tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }} />
           <PolarRadiusAxis angle={30} domain={[0, 4]} tick={{ fontSize: 10 }} tickCount={5} />
-          {radarData.series.map((s, i) => (
+          {series.map((s, i) => (
             <Radar
-              key={s.label}
+              key={s.key}
               name={s.label}
-              dataKey={s.label}
+              dataKey={s.key}
               stroke={s.color ?? CHART_COLORS[i % CHART_COLORS.length]}
               fill={s.color ?? CHART_COLORS[i % CHART_COLORS.length]}
               fillOpacity={radarData.series.length === 1 ? 0.22 : 0.1}
@@ -288,9 +309,9 @@ export function OverlayRadarAndTable({
               <th className="text-left pb-2 pr-4 font-medium text-muted-foreground text-xs whitespace-nowrap">
                 Domain
               </th>
-              {radarData.series.map((s, i) => (
+              {series.map((s, i) => (
                 <th
-                  key={s.label}
+                  key={s.key}
                   className="text-right pb-2 pl-3 font-semibold text-xs whitespace-nowrap"
                   style={{ color: s.color ?? CHART_COLORS[i % CHART_COLORS.length] }}
                 >
@@ -308,8 +329,8 @@ export function OverlayRadarAndTable({
                     <span className="text-xs">{domain}</span>
                   </div>
                 </td>
-                {radarData.series.map((s) => (
-                  <td key={s.label} className="py-2 pl-3 text-right">
+                {series.map((s) => (
+                  <td key={s.key} className="py-2 pl-3 text-right">
                     <ScoreBandText score={s.scores[di] ?? null} />
                   </td>
                 ))}

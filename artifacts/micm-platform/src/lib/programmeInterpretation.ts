@@ -18,6 +18,7 @@ export type ProgrammeHeatmapRow = {
   sector?: string | null;
   size?: string | null;
   latestCompletedAt?: string | null;
+  completionDateNeedsReview?: boolean;
   overallScore?: number | null;
   domainScores: ProgrammeDomainScore[];
 };
@@ -72,6 +73,7 @@ export function filterProgrammeHeatmap(
   return rows.filter((row) => {
     if (filters.sector !== "all" && row.sector !== filters.sector) return false;
     if (filters.size !== "all" && row.size !== filters.size) return false;
+    if (filters.dateRange !== "all" && row.completionDateNeedsReview) return false;
     if (filters.dateRange === "last_90" && !hasRecentCompletion(row, 90, now)) return false;
     if (filters.dateRange === "last_180" && !hasRecentCompletion(row, 180, now)) return false;
     if (filters.dateRange === "no_recent" && hasRecentCompletion(row, 180, now)) return false;
@@ -122,7 +124,9 @@ export function buildSupportCompanies(
   const supportCompanies = rows
     .map((row) => {
       const reasons = [...(risksByCompany.get(row.companyId) ?? [])];
-      if (row.overallScore == null) {
+      if (row.completionDateNeedsReview) {
+        reasons.push("Completion date needs review");
+      } else if (row.overallScore == null) {
         reasons.push("No completed maturity score is available");
       } else if (row.overallScore < 2) {
         reasons.push(`Overall maturity is low at ${row.overallScore.toFixed(1)} out of 4`);

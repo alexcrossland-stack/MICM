@@ -1,13 +1,12 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
+import { useCompletedRadar } from "@/hooks/useCompletedRadar";
 import { assessmentProgressPoints, differentQuestionSets } from "@/lib/assessmentQuestions";
 import { useCurrentUser } from "@/hooks/useAuth";
 import { useSelectedCompany } from "@/hooks/useSelectedCompany";
 import {
-  useGetRadarData,
-  useGetProgressOverTime,
-  useListAssessments,
   useListCompanies,
   useGetCompanyReport,
+  useGetActionsSummary,
   useGetCrossCompanyRadar,
   useGetSuperAdminReport,
   GetCompanyReportExportFormat,
@@ -59,7 +58,6 @@ export default function ReportsPage() {
   const { toast } = useToast();
 
   // ─── Single-company report state ─────────────────────────────────────────────
-  const [selectedAssessmentIds, setSelectedAssessmentIds] = useState<number[]>([]);
   const [reportTemplate, setReportTemplate] = useState<ReportTemplate>(GetCompanyReportExportTemplate.board_ready);
   const [exportFormat, setExportFormat] = useState<ReportExportFormat>(GetCompanyReportExportFormat.csv);
   const [isExporting, setIsExporting] = useState(false);
@@ -87,15 +85,8 @@ export default function ReportsPage() {
     { query: { enabled: !!targetCompanyId } as any },
   );
 
-  const { data: assessments } = useListAssessments(
-    isSuperAdmin && targetCompanyId ? { companyId: targetCompanyId } : undefined,
-    { query: { enabled: !!targetCompanyId } as any },
-  );
-
-  const { data: progress } = useGetProgressOverTime(
-    { companyId: targetCompanyId ?? 0 },
-    { query: { enabled: !!targetCompanyId } as any },
-  );
+  const assessments = report?.assessmentCycles;
+  const progress = report?.progressData;
 
   // Cross-company radar hook
   const { data: crossRadarData, isLoading: crossRadarLoading } = useGetCrossCompanyRadar(
@@ -103,36 +94,21 @@ export default function ReportsPage() {
     { query: { enabled: selectedCrossCompanyIds.length > 0 } as any },
   );
 
-  // Auto-select latest completed assessment when assessments load or company changes
-  useEffect(() => {
-    if (!assessments) return;
-    const completed = [...assessments]
-      .filter((a) => a.status === "completed")
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    setSelectedAssessmentIds(completed.length > 0 ? [completed[0].id] : []);
-  }, [assessments]);
-
-  const [primaryId, ...compareIds] = selectedAssessmentIds;
-
-  const { data: radarData, isLoading: radarLoading } = useGetRadarData(
-    {
-      assessmentId: primaryId ?? 0,
-      compareAssessmentIds: compareIds.length > 0 ? compareIds.join(",") : undefined,
-    },
-    { query: { enabled: selectedAssessmentIds.length > 0 } as any },
-  );
+  const { sortedAssessments, selectedAssessmentIds, setSelectedAssessmentIds, radarData, radarLoading } =
+    useCompletedRadar(assessments, report);
+  const latest = progress?.cycles.find(cycle => cycle.assessmentId === report?.latestAssessmentId);
 
   const progressData = assessmentProgressPoints(progress?.cycles ?? []);
 
   const completedAssessments = (assessments ?? []).filter((a) => a.status === "completed");
   const canExportReports = isSuperAdmin || isCompanyAdmin;
+  const { data: actionSummary } = useGetActionsSummary(
+    { companyId: targetCompanyId ?? 0 },
+    { query: { enabled: canExportReports && !!targetCompanyId } as any },
+  );
   const recentReportNotes = [...(report?.criterionNotes ?? [])]
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, 5);
-
-  const sortedAssessments = assessments
-    ? [...assessments].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-    : [];
 
   async function handleExport() {
     if (!targetCompanyId || !canExportReports) return;
@@ -272,7 +248,6 @@ export default function ReportsPage() {
             value={selectedCompanyId?.toString() ?? ""}
             onValueChange={(v) => {
               setSelectedCompanyId(Number(v));
-              setSelectedAssessmentIds([]);
             }}
           >
             <SelectTrigger>
@@ -365,19 +340,14 @@ export default function ReportsPage() {
               <CardContent className="p-4">
                 {report.latestResults ? (
                   <>
-                    <ScoreBandText
-                      score={
-                        report.latestResults.aggregateScores.reduce(
-                          (a: number, b: any) => a + (b.score ?? 0), 0,
-                        ) / (report.latestResults.aggregateScores.filter((x: any) => x.score != null).length || 1)
-                      }
-                    />
+                    <ScoreBandText score={latest?.overallScore ?? null} />
                     <p className="text-xs text-muted-foreground mt-0.5">Latest Overall Score</p>
+                    <p className="text-xs break-words">{latest?.assessmentName} {latest?.completedAt?.slice(0, 10)}</p>
                   </>
                 ) : (
                   <>
                     <p className="text-2xl font-bold">—</p>
-                    <p className="text-xs text-muted-foreground">No completed assessments</p>
+                    <p className="text-xs text-muted-foreground">{report.completionDateNeedsReview ? "Completion date needs review" : "No completed assessments"}</p>
                   </>
                 )}
               </CardContent>
@@ -528,7 +498,7 @@ export default function ReportsPage() {
                     <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
                     <XAxis dataKey="name" tick={{ fontSize: 11 }} />
                     <YAxis domain={[0, 4]} tick={{ fontSize: 11 }} />
-                    <Tooltip formatter={(v: any) => Number(v).toFixed(1)} />
+                    <Tooltip formatter={(v: any) => Number(v).toFixed(2)} />
                     <Legend />
                     <Line type="monotone" dataKey="Overall" stroke="#6b8ef5" strokeWidth={2.5} dot={{ r: 4 }} />
                     {progress?.cycles?.[0]?.domainScores?.map((_: any, i: number) => {
@@ -552,22 +522,21 @@ export default function ReportsPage() {
           )}
 
           {/* Actions overview */}
-          {report.actions && report.actions.length > 0 && (
+          {actionSummary && actionSummary.total > 0 && (
             <Card className="border-card-border">
               <CardHeader className="pb-2">
                 <CardTitle className="text-base">Actions Overview</CardTitle>
               </CardHeader>
               <CardContent>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {["not_started", "in_progress", "completed", "on_hold"].map((s) => {
-                    const cnt = report.actions.filter((a: any) => a.status === s).length;
-                    const label =
-                      s === "not_started" ? "Not Started"
-                      : s === "in_progress" ? "In Progress"
-                      : s === "completed" ? "Completed"
-                      : "On Hold";
+                  {Object.entries({
+                    "Not Started": actionSummary.notStarted,
+                    "In Progress": actionSummary.inProgress,
+                    "Completed": actionSummary.completed,
+                    "On Hold": actionSummary.onHold,
+                  }).map(([label, cnt]) => {
                     return (
-                      <div key={s} className="text-center p-3 rounded-xl bg-muted/50">
+                      <div key={label} className="text-center p-3 rounded-xl bg-muted/50">
                         <p className="text-2xl font-bold">{cnt}</p>
                         <p className="text-xs text-muted-foreground mt-0.5">{label}</p>
                       </div>

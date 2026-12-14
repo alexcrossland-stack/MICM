@@ -1,14 +1,13 @@
-import { useState, useEffect } from "react";
 import { assessmentProgressPoints, differentQuestionSets } from "@/lib/assessmentQuestions";
+import { latestRadar } from "@/hooks/useCompletedRadar";
 import { useCurrentUser } from "@/hooks/useAuth";
 import { useSelectedCompany } from "@/hooks/useSelectedCompany";
 import {
   useListActions,
   useGetProgressOverTime,
-  useListAssessments,
+  useGetCompanyDashboard,
   useListCompanies,
   useListTargets,
-  useGetRadarData,
   useGetSuperAdminReport,
 } from "@workspace/api-client-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -78,7 +77,6 @@ function StatCard({
 export default function AnalyticsPage() {
   const { isSuperAdmin, isCompanyAdmin, isCompanyUser, userId } = useCurrentUser();
   const { selectedCompanyId, setSelectedCompanyId, targetCompanyId } = useSelectedCompany();
-  const [selectedAssessmentIds, setSelectedAssessmentIds] = useState<number[]>([]);
 
   const { data: companies } = useListCompanies({ isActive: true }, { query: { enabled: isSuperAdmin } as any });
 
@@ -86,12 +84,9 @@ export default function AnalyticsPage() {
     { companyId: targetCompanyId ?? 0 },
     { query: { enabled: !!targetCompanyId } as any },
   );
-
-  const { data: assessments } = useListAssessments(
-    targetCompanyId ? { companyId: targetCompanyId } : undefined,
-    { query: { enabled: !!targetCompanyId } as any },
-  );
-
+  const { data: summary } = useGetCompanyDashboard(targetCompanyId ?? 0, {
+    query: { enabled: !!targetCompanyId } as any,
+  });
   const { data: progress } = useGetProgressOverTime(
     { companyId: targetCompanyId ?? 0 },
     { query: { enabled: !!targetCompanyId } as any },
@@ -106,26 +101,9 @@ export default function AnalyticsPage() {
     query: { enabled: isSuperAdmin } as any,
   });
 
-  // Auto-select latest completed assessment
-  useEffect(() => {
-    if (!assessments) return;
-    const completed = [...assessments]
-      .filter((a) => a.status === "completed")
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    setSelectedAssessmentIds(completed.length > 0 ? [completed[0].id] : []);
-  }, [assessments, targetCompanyId]);
-
-  const [primaryId, ...compareIds] = selectedAssessmentIds;
-
-  const { data: radarData, isLoading: radarLoading } = useGetRadarData(
-    { assessmentId: primaryId ?? 0, compareAssessmentIds: compareIds.length > 0 ? compareIds.join(",") : undefined },
-    { query: { enabled: selectedAssessmentIds.length > 0 } as any },
-  );
-
-  // ── Derived data ──────────────────────────────────────────────────────────────
-
+  const radarData = latestRadar(summary);
   const actions = (actionRows ?? []).filter(action => !isCompanyUser || action.assignedUserId === userId);
-  const completedAssessments = (assessments ?? []).filter((a) => a.status === "completed");
+  const completedCount = summary?.completedAssessments ?? 0;
 
   const actionsByStatus = Object.entries(STATUS_CONFIG).map(([status, cfg]) => ({
     status,
@@ -212,7 +190,7 @@ export default function AnalyticsPage() {
               <div className="w-56">
                 <Select
                   value={selectedCompanyId?.toString() ?? ""}
-                  onValueChange={(v) => { setSelectedCompanyId(Number(v)); setSelectedAssessmentIds([]); }}
+                  onValueChange={(v) => setSelectedCompanyId(Number(v))}
                 >
                   <SelectTrigger className="h-9">
                     <SelectValue placeholder="Select company" />
@@ -235,6 +213,7 @@ export default function AnalyticsPage() {
         )}
       </div>
 
+      {summary?.completionDateNeedsReview && <p role="status">Completion date needs review</p>}
       <Tabs defaultValue="overview" className="space-y-4">
         <TabsList className="h-9 flex-wrap gap-1">
           <TabsTrigger value="overview" className="text-xs">Overview</TabsTrigger>
@@ -252,12 +231,12 @@ export default function AnalyticsPage() {
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <StatCard
               label="Total Assessments"
-              value={assessments?.length ?? 0}
+              value={summary?.totalAssessments ?? 0}
               icon={BarChart3}
             />
             <StatCard
               label="Completed"
-              value={completedAssessments.length}
+              value={completedCount}
               icon={CheckCircle2}
               color="text-green-500"
             />
@@ -282,7 +261,7 @@ export default function AnalyticsPage() {
               <CardHeader className="pb-2">
                 <CardTitle className="text-base flex items-center gap-2">
                   <Activity className="w-4 h-4" />
-                  Latest Maturity Profile
+                  Latest Maturity Profile {summary?.latestCompletedAt?.slice(0, 10)}
                   {targets && targets.length > 0 && (
                     <Badge variant="outline" className="text-xs ml-auto font-normal gap-1">
                       <Target className="w-3 h-3" />
@@ -294,7 +273,7 @@ export default function AnalyticsPage() {
               <CardContent>
                 <OverlayRadarAndTable
                   radarData={targetRadarData}
-                  isLoading={radarLoading}
+                  isLoading={false}
                   chartHeight={280}
                 />
               </CardContent>
@@ -393,7 +372,7 @@ export default function AnalyticsPage() {
                 <TrendingUp className="w-8 h-8 text-muted-foreground/40 mx-auto mb-3" />
                 <p className="text-sm text-muted-foreground">
                   Trends require at least 2 completed assessments.{" "}
-                  {completedAssessments.length < 2 && `${completedAssessments.length} completed so far.`}
+                  {completedCount < 2 && `${completedCount} completed so far.`}
                 </p>
               </CardContent>
             </Card>
@@ -439,7 +418,7 @@ export default function AnalyticsPage() {
                         <Badge variant="outline" className="text-xs shrink-0">{status.priorityLabel}</Badge>
                       </div>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {current == null ? "No current score" : `Current ${current.toFixed(1)}`} - Target {target.targetScore.toFixed(1)} - {status.label}
+                        {current == null ? "No current score" : `Current ${current.toFixed(2)}`} - Target {target.targetScore.toFixed(1)} - {status.label}
                       </p>
                     </div>
                   ))}
@@ -641,7 +620,7 @@ export default function AnalyticsPage() {
                             <p className="text-xs text-muted-foreground">{formatTargetDate(target.targetDate)}</p>
                           </div>
                           <p className="text-xs text-muted-foreground">
-                            {current == null ? "Current: no data" : `Current: ${current.toFixed(1)}`}
+                            {current == null ? "Current: no data" : `Current: ${current.toFixed(2)}`}
                           </p>
                           <p className="text-xs text-muted-foreground">Target: {target.targetScore.toFixed(1)}</p>
                           <Badge variant="outline" className="w-fit text-xs">{status.priorityLabel}: {status.label}</Badge>

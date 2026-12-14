@@ -92,8 +92,8 @@ vi.mock("@/components/RadarOverlay", () => ({
   AssessmentMultiSelect: () => React.createElement("div", null, "Assessment selector"),
   CHART_COLORS: ["#6b8ef5", "#f5a97c", "#9cf5a4"],
   CompanyMultiSelect: () => React.createElement("div", null, "Company selector"),
-  OverlayRadarAndTable: ({ emptyMessage }: { emptyMessage?: string }) =>
-    React.createElement("div", null, emptyMessage ?? "Radar overlay"),
+  OverlayRadarAndTable: ({ emptyMessage, radarData }: { emptyMessage?: string; radarData?: { series: { scores: (number | null)[] }[] } }) =>
+    React.createElement("div", null, emptyMessage ?? "Radar overlay", " Score: " + (radarData?.series[0]?.scores[0] ?? "none")),
   ScoreBandText: ({ score }: { score: number }) => React.createElement("span", null, score.toFixed(1)),
 }));
 
@@ -266,6 +266,9 @@ const criterionNotes = [
 ];
 
 const companyReport = {
+  latestAssessmentId: 102 as number | null,
+  latestCompletedAt: "2026-01-03T00:00:00.000Z" as string | null,
+  completionDateNeedsReview: false,
   company: companies[0],
   assessmentCycles: assessments,
   latestResults: {
@@ -390,6 +393,10 @@ vi.mock("@workspace/api-client-react", () => {
     useSaveStandardAssessmentQuestions: () => result(undefined),
     useGetAssessmentResults: () => result(companyReport.latestResults),
     useGetCompanyDashboard: () => result({
+      latestAssessmentId: companyReport.latestAssessmentId,
+      latestCompletedAt: companyReport.latestCompletedAt,
+      domainSummaries: [{ domainId: 1, domainName: "Strategy", averageScore: 3 }],
+      completionDateNeedsReview: companyReport.completionDateNeedsReview,
       companyId: 1,
       totalUsers: 3,
       totalAssessments: 2,
@@ -398,6 +405,7 @@ vi.mock("@workspace/api-client-react", () => {
     }),
     useGetCompany: () => result(companies[0]),
     useGetCompanyReport: vi.fn(() => result(companyReport)),
+    useGetActionsSummary: () => result({ companyId: 1, total: 8, notStarted: 0, inProgress: 1, onHold: 7, completed: 0 }),
     useListUsers: vi.fn(() => result([{ id: 2, email: "admin@acme.test", role: "company_admin", isActive: true }])),
     useListActions: vi.fn(() => result(companyReport.actions)),
     useCreateAction: () => result(undefined),
@@ -639,12 +647,41 @@ describe("frontend smoke coverage", () => {
     expect(adminReports).toContain("Company info");
     expect(adminReports).toContain("Production under-utilisation");
     expect(adminReports).toContain("Evidence Notes");
+    expect(adminReports).toMatch(/>7<\/p><p[^>]*>On Hold</);
 
     setRole("company_user", 3);
     const userReports = render(React.createElement(ReportsPage));
     expect(userReports).toContain("Reports");
     expect(userReports).not.toContain("Export Report");
     expect(userReports).not.toContain("Download");
+  });
+
+  it("does not reuse a provisional radar cached under the same assessment ID", () => {
+    setRole("company_admin", 2);
+    const original = radarData.series[0].scores;
+    try {
+      radarData.series[0].scores = [4];
+      for (const page of [Dashboard, ReportsPage, AnalyticsPage]) {
+        expect(render(React.createElement(page))).toContain("Score: 3");
+      }
+    } finally {
+      radarData.series[0].scores = original;
+    }
+  });
+
+  it("flags uncertain completions instead of displaying historical scores as latest", () => {
+    setRole("company_admin", 2);
+    const before = { ...companyReport };
+    try {
+      Object.assign(companyReport, { completionDateNeedsReview: true, latestAssessmentId: null, latestCompletedAt: null, latestResults: undefined });
+      for (const page of [Dashboard, ReportsPage, AnalyticsPage]) {
+        const markup = render(React.createElement(page));
+        expect(markup).toContain("Completion date needs review");
+        expect(markup).not.toContain("Latest Maturity Profile");
+      }
+    } finally {
+      Object.assign(companyReport, before);
+    }
   });
 
   it("smoke-renders analytics and Super Admin programme entry points", () => {

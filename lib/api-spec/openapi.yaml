@@ -1396,6 +1396,9 @@ components:
     CompanyDashboard:
       type: object
       properties:
+        completionDateNeedsReview: { type: boolean, description: An undated completion prevents identifying the latest result. }
+        latestAssessmentId: { type: ["integer", "null"] }
+        latestCompletedAt: { type: ["string", "null"], format: date-time }
         companyId:
           type: integer
         totalUsers:
@@ -1855,6 +1858,9 @@ components:
     RadarSeries:
       type: object
       properties:
+        completionDateNeedsReview: { type: boolean, description: An undated completion prevents identifying the latest result. }
+        latestAssessmentId: { type: ["integer", "null"] }
+        latestCompletedAt: { type: ["string", "null"], format: date-time }
         questionSetSignature: { type: string }
         label:
           type: string
@@ -1870,7 +1876,9 @@ components:
 
     ProgressData:
       type: object
+      description: Dated completed cycles only, oldest first. Undated completions require review and are not ranked.
       properties:
+        completionDateNeedsReview: { type: boolean }
         cycles:
           type: array
           items:
@@ -2176,6 +2184,9 @@ components:
     CompanyReport:
       type: object
       properties:
+        completionDateNeedsReview: { type: boolean, description: An undated completion prevents identifying the latest result. }
+        latestAssessmentId: { type: ["integer", "null"] }
+        latestCompletedAt: { type: ["string", "null"], format: date-time }
         company:
           $ref: "#/components/schemas/Company"
         assessmentCycles:
@@ -2238,6 +2249,9 @@ components:
     CompanyReportSummary:
       type: object
       properties:
+        completionDateNeedsReview: { type: boolean, description: An undated completion prevents identifying the latest result. }
+        latestAssessmentId: { type: ["integer", "null"] }
+        latestCompletedAt: { type: ["string", "null"], format: date-time }
         companyId:
           type: integer
         companyName:
@@ -2400,6 +2414,8 @@ components:
     CompanyHeatmapRow:
       type: object
       properties:
+        completionDateNeedsReview: { type: boolean, description: An undated completion prevents identifying the latest result. }
+        latestAssessmentId: { type: ["integer", "null"] }
         companyId:
           type: integer
         companyName:
