@@ -54,6 +54,11 @@ function checkId(id: number | null | undefined) {
   }
 }
 
+// Issuance and acceptance share the same lock order: scope, normalized address, invitation.
+async function lockRecipient(tx: InvitationTx, email: string) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${email}, 0))`);
+}
+
 async function checkRecipient(tx: InvitationTx, email: string) {
   const [member] = await tx.select({ id: usersTable.id }).from(usersTable)
     .where(sql`lower(btrim(${usersTable.email})) = ${email}`).limit(1);
@@ -102,8 +107,7 @@ router.post("/invitations", requireAuth, endpoint(async (req, clerkUserId) => {
 
   return db.transaction(async tx => {
     const manager = await lockScope(tx, companyId, actor.id);
-    // No unique constraint on pending recipients. Serialize concurrent issuance per address.
-    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${email}, 0))`);
+    await lockRecipient(tx, email);
     // Read pending first: an acceptance between reads will then be visible as a member.
     const [duplicate] = await tx.select({ id: invitations.id }).from(invitations)
       .where(and(pending, sql`lower(btrim(${invitations.email})) = ${email}`)).limit(1);
@@ -173,6 +177,7 @@ router.post("/invitations/accept", requireAuth, endpoint(async (req, clerkUserId
 
   return db.transaction(async tx => {
     await lockScope(tx, preview.companyId, preview.invitedById);
+    await lockRecipient(tx, email);
     const inv = await transition(tx, preview, "accepted");
     await checkRecipient(tx, email);
     const [existing] = await tx.select({ id: usersTable.id }).from(usersTable)

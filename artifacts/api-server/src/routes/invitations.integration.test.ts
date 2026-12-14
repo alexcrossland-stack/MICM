@@ -81,6 +81,31 @@ describe.skipIf(!url)("invitation transactions (disposable PostgreSQL)", () => {
     }
   });
 
+  it("waits for the issuance email lock before locking or consuming the invitation", async () => {
+    const { id, token } = await issue();
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [recipient]);
+      const attempt = accept(token).then(result => result.status);
+      await vi.waitFor(async () => {
+        const waiting = await client.query(`
+          SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted
+          AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+        `);
+        expect(waiting.rowCount).toBe(1);
+      });
+      const row = await client.query("SELECT status FROM invitations WHERE id=$1 FOR UPDATE NOWAIT", [id]);
+      expect(row.rows[0].status).toBe("pending");
+      await client.query("UPDATE invitations SET expires_at=clock_timestamp() WHERE id=$1", [id]);
+      await client.query("COMMIT");
+      expect(await attempt).toBe(409);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
   it("checks expiry after waiting for an invitation lock", async () => {
     const { id, token } = await issue();
     const client = await pool.connect();

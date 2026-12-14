@@ -5,7 +5,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { captureInvitation, clearInvitation, readInvitation, returnPath } from "@/lib/invitationFlow";
+import { captureInvitation, clearInvitation, readInvitation, returnPath, watchInvitation } from "@/lib/invitationFlow";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { setBaseUrl, setAuthTokenGetter } from "@workspace/api-client-react";
 
@@ -133,6 +133,11 @@ function AppRoutes() {
   const { isLoaded, isSignedIn, user } = useUser();
   const [invitation, setInvitation] = useState(readInvitation);
   const owner = useRef<string | undefined>(undefined);
+  useEffect(() => watchInvitation(BASE, next => {
+    owner.current = undefined;
+    setInvitation(next);
+  }), []);
+
   const cancel = useCallback(() => {
     clearInvitation();
     setInvitation(null);

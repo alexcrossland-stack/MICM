@@ -16,19 +16,32 @@ export function clearInvitation() {
   }
 }
 
-export function captureInvitation(base: string) {
+// Undefined means unrelated navigation; null explicitly discards the previous invitation.
+export function captureInvitation(base: string): PendingInvitation | null | undefined {
   const { pathname, search, hash } = window.location;
   if (pathname !== base + "/onboarding") return;
   const token = new URLSearchParams(hash.slice(1)).get("token");
   if (token === null && !new URLSearchParams(search).has("token")) return;
   window.history.replaceState(null, "", pathname);
   clearInvitation();
-  if (!token || !validToken.test(token)) return;
+  if (!token || !validToken.test(token)) return null;
+  const invitation = { token, expiresAt: Date.now() + lifetime };
   try {
-    window.sessionStorage.setItem(key, JSON.stringify({ token, expiresAt: Date.now() + lifetime }));
+    window.sessionStorage.setItem(key, JSON.stringify(invitation));
+    return invitation;
   } catch {
     // Fail closed; never fall back to a token-bearing redirect.
+    return null;
   }
+}
+
+export function watchInvitation(base: string, replace: (next: PendingInvitation | null) => void) {
+  const onHashChange = () => {
+    const next = captureInvitation(base);
+    if (next !== undefined) replace(next);
+  };
+  window.addEventListener("hashchange", onHashChange);
+  return () => window.removeEventListener("hashchange", onHashChange);
 }
 
 export function readInvitation(): PendingInvitation | null {
