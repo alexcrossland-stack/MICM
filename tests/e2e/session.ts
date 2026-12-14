@@ -35,7 +35,12 @@ export async function signIn(browser: Browser, account: string) {
     expect(await page.evaluate(() => window.Clerk.publishableKey.startsWith("pk_test_"))).toBe(true);
     process.stdout.write("Complete staging Clerk sign-in for " + account + "\n");
     await page.waitForFunction(() => window.Clerk?.session, null, { timeout: 120_000 });
-    await expect(page.locator("main")).toBeVisible();
+    if (account === "inactive") {
+      await expect(page.getByRole("alert")).toContainText("Account unavailable.");
+      await expect(page.locator("main")).toHaveCount(0);
+    } else {
+      await expect(page.locator("main")).toBeVisible();
+    }
     return page;
   } catch (error) {
     await context.close();
@@ -45,7 +50,7 @@ export async function signIn(browser: Browser, account: string) {
 
 export async function signOut(page: Page) {
   await page.bringToFront();
-  await page.locator("aside .cl-userButtonTrigger").click();
+  await page.locator(".cl-userButtonTrigger:visible").click();
   await page.getByText("Sign out", { exact: true }).click();
   await expect(page).toHaveURL(/\/sign-in/);
   await page.goBack();

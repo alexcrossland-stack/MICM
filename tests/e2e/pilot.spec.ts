@@ -165,16 +165,22 @@ test("A: historical snapshot, named-score isolation, evidence, chart and gap", a
   expect(old.questions.map(q => q.name)).toEqual([ns + "-original", ns + "-two"]);
   expect(next.questions.map(q => q.name)).toEqual([ns + "-one", ns + "-two"]);
   expect(next.signature).not.toBe(old.signature);
-  const scores = await api<Score[]>(admin, "scores?assessmentId=" + completed.id);
+  const scorePath = "scores?assessmentId=" + completed.id;
+  const scores = await api<Score[]>(pages.get("global")!, scorePath);
   expect(scores).toHaveLength(4);
   for (const [key, values] of [["global", [0, 2]], ["a-user", [2, 4]]] as const) {
     const own = scores.filter(s => s.userId === members.get(key)!.id);
     expect(old.questions.map(q => own.find(s => s.assessmentQuestionId === q.id)?.score)).toEqual(values);
   }
-  const results = await api<AssessmentResults>(user, path + "/results");
-  expect(results.userScores.every(row => row.userId === members.get("a-user")!.id)).toBe(true);
   const first = old.questions[0];
-  expect(results.aggregateScores.find(row => row.domainId === first.domainId)?.score).toBe(2);
+  const localId = members.get("a-user")!.id;
+  for (const viewer of [admin, user]) {
+    const localScores = await api<Score[]>(viewer, scorePath);
+    expect(localScores.map(score => score.userId)).toEqual([localId, localId]);
+    const results = await api<AssessmentResults>(viewer, path + "/results");
+    expect(results.userScores.map(row => row.userId)).toEqual([localId]);
+    expect(results.aggregateScores.find(row => row.domainId === first.domainId)?.score).toBe(2);
+  }
   await admin.goto("/" + path);
   await expect(admin.locator(".recharts-polar-angle-axis")).toContainText(first.domainName);
   const row = admin.getByRole("row").filter({ hasText: first.domainName });
