@@ -1,8 +1,15 @@
 import request from "supertest";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import app from "../app";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import handler from "../app";
+import { listenForTests } from "./testServer";
 import { sanitizeAuditMetadata } from "../lib/audit";
 import { companyActionTotals, composeCompanyReport } from "../lib/reportComposition";
+
+let app: Awaited<ReturnType<typeof listenForTests>>;
+beforeAll(async () => {
+  app = await listenForTests(handler);
+  return () => app[Symbol.asyncDispose]();
+});
 
 type Row = Record<string, any>;
 type TableRef = { __name: string; [key: string]: any };
