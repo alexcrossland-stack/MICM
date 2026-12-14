@@ -1,18 +1,18 @@
 import { useUser, useAuth as useClerkAuth } from "@clerk/react";
-import { useGetMyRole } from "@workspace/api-client-react";
+import { createContext, useContext } from "react";
+import type { UserRole } from "@workspace/api-client-react";
+
+export const RoleContext = createContext<UserRole | undefined>(undefined);
 
 export function useCurrentUser() {
   const { user, isLoaded, isSignedIn } = useUser();
   const { getToken } = useClerkAuth();
 
-  const { data: roleData, isLoading: roleLoading, isError: accessError } = useGetMyRole({
-    query: { enabled: !!isSignedIn, refetchInterval: 30_000, retry: false } as any,
-  });
+  const roleData = useContext(RoleContext);
 
   return {
     clerkUser: user,
-    accessError,
-    isLoaded: isLoaded && !roleLoading,
+    isLoaded,
     isSignedIn,
     role: roleData?.role,
     companyId: roleData?.companyId,

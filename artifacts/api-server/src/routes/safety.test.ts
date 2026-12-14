@@ -480,7 +480,10 @@ const mock = vi.hoisted(() => {
 
   const eq = (column: ColumnRef, value: any): Predicate => ({ kind: "eq", column, value });
   const and = (...predicates: Predicate[]): Predicate => ({ kind: "and", predicates });
-  const inArray = (column: ColumnRef, values: any[]): Predicate => ({ kind: "inArray", column, values });
+  const inArray = (column: ColumnRef, values: any[] | SelectBuilder): Predicate => ({
+    kind: "inArray", column,
+    values: values instanceof SelectBuilder ? values.execute().map(row => Object.values(row)[0]) : values,
+  });
   const count = () => ({ kind: "count" });
   const sql = (strings: TemplateStringsArray, ...values: any[]) => {
     const text = String.raw({ raw: strings }, ...values.map((value) => value?.name ?? ""));
@@ -1035,7 +1038,10 @@ describe("company archive", () => {
     expect(programme.body.kpis.participatingCompanies).toBe(1);
     for (const path of ["users", "actions", "assessments"]) {
       const response = await request(app).get("/api/" + path).expect(200);
-      expect(response.body.some((row: Row) => row.companyId === 1)).toBe(false);
+      expect(response.body.some((row: Row) => row.companyId === 1), path).toBe(false);
+      expect(response.body.some((row: Row) => row.companyId === 2), path).toBe(true);
+      const history = await request(app).get("/api/" + path).query({ companyId: 1 }).expect(200);
+      expect(history.body.some((row: Row) => row.companyId === 1), path).toBe(true);
     }
   });
 });
@@ -1206,7 +1212,7 @@ describe("tenant isolation and role permissions", () => {
     signInAs("clerk-user-a");
     const userResponse = await request(app).get("/api/assessments").query({ companyId: 2 });
     expect(userResponse.status).toBe(200);
-    expect(userResponse.body.map((assessment: any) => assessment.companyId)).toEqual([1, 1, 1]);
+    expect(userResponse.body.map((assessment: Row) => [assessment.companyId, assessment.id])).toEqual([[1, 102], [1, 103]]);
   });
 
   it("blocks cross-company reads and mutations for Company Admins and Company Users", async () => {
@@ -1444,6 +1450,126 @@ describe("company info", () => {
   });
 });
 
+describe("assigned work scope", () => {
+  beforeEach(() => {
+    mock.reset();
+    const rows = mock.state.rows;
+    for (const companyId of [1, 2]) {
+      rows.users.push({ ...rows.users[2], id: 10 + companyId, companyId,
+        clerkUserId: "peer-" + companyId, email: "peer" + companyId + "@example.test", firstName: "Peer" });
+      rows.actions.push({ ...rows.actions[companyId - 1], id: 10 + companyId, assignedUserId: 10 + companyId, status: "completed" });
+    }
+    // A global scorer, a local participant without scores and a stale foreign assignment.
+    for (const userId of [1, 2, 5]) {
+      rows.assessmentAssignees.push({ ...rows.assessmentAssignees[1], userId, id: 20 + userId });
+    }
+    for (const userId of [1, 5, 11]) {
+      rows.scores.push(...rows.scores.slice(0, 3).map(s => ({
+        ...s, id: 100 * userId + s.id, userId, score: userId === 1 ? 1 : 0, notes: "Hidden score",
+      })));
+    }
+    rows.criterionNotes.push({ ...rows.criterionNotes[0], id: 3, authorUserId: 5, note: "Foreign author" });
+    signInAs("clerk-user-a");
+  });
+
+  const read = async (path: string) => (await request(app).get("/api/" + path).expect(200)).body;
+
+  it.each([1, 2])("keeps lists, progress, summaries and totals consistent for company %i", async companyId => {
+    signInAs(companyId === 1 ? "clerk-user-a" : "clerk-user-b");
+    const ids = companyId === 1 ? [102, 103] : [201, 202];
+    expect((await read("assessments")).map((c: Row) => c.id)).toEqual(ids);
+    expect((await read("scores/progress?companyId=" + companyId)).cycles.map((c: Row) => c.assessmentId)).toEqual(ids);
+    expect((await read("actions")).map((a: Row) => a.id)).toEqual([companyId]);
+    expect(await read("actions/summary?companyId=" + companyId)).toMatchObject({ total: 1, completed: 0 });
+    expect(await read("companies/" + companyId + "/dashboard")).toMatchObject({
+      totalUsers: 1, totalAssessments: 2, completedAssessments: 1, activeActions: 1, completedActions: 0,
+    });
+    signInAs("peer-" + companyId);
+    expect(await read("assessments")).toEqual([]);
+    expect((await read("scores/progress?companyId=" + companyId)).cycles).toEqual([]);
+    expect(await read("companies/" + companyId + "/dashboard")).toMatchObject({
+      totalAssessments: 0, completedAssessments: 0, latestCycleScore: null, activeActions: 0, completedActions: 1,
+    });
+    expect(await read("actions/" + (10 + companyId))).toMatchObject({ assessmentId: null });
+    expect(await read("actions?assessmentId=" + ids[1])).toEqual([]);
+  });
+
+  it("denies unassigned detail, score and radar reads including a substituted primary cycle", async () => {
+    for (const path of ["assessments/101", "scores?assessmentId=101", "scores/radar?assessmentId=101&compareAssessmentIds=103",
+      "actions/11", "users/2"]) {
+      await request(app).get("/api/" + path).expect(404);
+    }
+    await request(app).get("/api/companies/1/users").expect(403);
+    expect(await read("users/3")).toMatchObject({ id: 3 });
+    expect((await read("scores/radar?assessmentId=103&compareAssessmentIds=101,102,202")).series.map((s: Row) => s.label))
+      .toEqual(["A Complete", "A Active"]);
+  });
+
+  it.each([
+    ["clerk-user-a", [3], ["User A"]],
+    ["clerk-admin-a", [2, 3], ["Admin A", "User A"]],
+    ["clerk-super", [1, 2, 3], ["Super Admin", "Admin A", "User A"]],
+  ] as const)("scopes names and answers separately from aggregate contributions for %s", async (actor, visible, labels) => {
+    signInAs(actor);
+    const cycle = await read("assessments/103");
+    expect(cycle.assignedUserIds.sort()).toEqual(visible);
+    expect(cycle.completedUserIds.sort()).toEqual(visible);
+    const results = await read("assessments/103/results");
+    expect(results.userScores.map((s: Row) => s.userId).sort()).toEqual(visible);
+    expect(results.aggregateScores.map((s: Row) => s.score)).toEqual([2, 2.5]);
+    expect(results.criterionNotes.map((n: Row) => n.authorUserId)).toEqual([2]);
+    expect(await read("assessment-criterion-notes?assessmentId=103")).toEqual(results.criterionNotes);
+    const scores = await read("scores?assessmentId=103");
+    expect([...new Set(scores.map((s: Row) => s.userId))].sort()).toEqual(actor === "clerk-super" ? [1, 3] : [3]);
+    expect(await read("scores?assessmentId=103&userId=5")).toEqual([]);
+    const overlay = await read("scores/radar?assessmentId=103&userIds=1,2,3,4,5,11,12");
+    expect(overlay.series.map((s: Row) => s.label).sort()).toEqual([...labels].sort());
+    expect((await read("scores/radar?assessmentId=103")).series[0].scores).toEqual([2, 2.5]);
+    expect((await read("scores/progress?companyId=1")).cycles.at(-1).overallScore).toBe(2.25);
+    expect((await read("companies/1/dashboard")).latestCycleScore).toBe(2.25);
+  });
+
+  it("allows only status changes on assigned actions and rechecks membership on the next request", async () => {
+    const patch = (id: number, data: Row) => request(app).patch("/api/actions/" + id).send(data);
+    for (const field of ["assignedUserId", "priority", "title", "description", "dueDate", "completedDate", "companyId", "extra"]) {
+      await patch(1, { status: "completed", [field]: null }).expect(403);
+    }
+    await patch(1, { status: "invalid" }).expect(400);
+    await patch(11, { status: "completed" }).expect(404);
+    expect(mock.state.rows.actions[0].status).toBe("not_started");
+    expect(mock.state.rows.auditLogs).toHaveLength(0);
+    expect((await patch(1, { status: "completed" }).expect(200)).body.completedDate).toBeTruthy();
+    expect((await patch(1, { status: "in_progress" }).expect(200)).body.completedDate).toBeNull();
+    mock.state.rows.users[2].companyId = 2;
+    expect(await read("assessments")).toEqual([]);
+    expect(await read("actions")).toEqual([]);
+    await request(app).get("/api/assessments/103").expect(403);
+  });
+
+  it("does not re-expose hidden identities through a company report or an action after reassignment", async () => {
+    await request(app).get("/api/reports/company/1").expect(403);
+    signInAs("clerk-admin-a");
+    mock.state.rows.actions.push({ ...mock.state.rows.actions[0], id: 20, assignedUserId: 5, assessmentId: 202 });
+    const report = await read("reports/company/1");
+    expect(report.assessmentCycles.find((c: Row) => c.id === 103).assignedUserIds.sort()).toEqual([2, 3]);
+    expect(report.criterionNotes.map((n: Row) => n.authorUserId)).toEqual([2]);
+    expect(report.latestResults.aggregateScores.map((s: Row) => s.score)).toEqual([2, 2.5]);
+    expect(report.actions.find((a: Row) => a.id === 20)).toMatchObject({ assignedUserId: null, assessmentId: null });
+    expect(await read("actions/20")).toMatchObject({ assignedUserId: null, assessmentId: null });
+    expect(await read("actions?assignedUserId=5")).toEqual([]);
+    expect(await read("actions?assessmentId=202")).toEqual([]);
+  });
+
+  it("preserves completion locks without naming a hidden scorer in missing sections", async () => {
+    signInAs("clerk-admin-a");
+    mock.state.rows.assessmentAssignees.push({ ...mock.state.rows.assessmentAssignees[0], userId: 1, id: 40 });
+    const response = await request(app).patch("/api/assessments/102").send({ status: "completed" }).expect(400);
+    expect(response.body.missingSections.some((s: Row) => s.userId === null)).toBe(true);
+    expect(response.body.missingSections.every((s: Row) => s.userId === 3 || s.userId === null)).toBe(true);
+    expect(response.text).not.toContain("Super Admin");
+  });
+});
+
 describe("assessment lifecycle", () => {
   beforeEach(() => {
     mock.reset();
@@ -1519,6 +1645,57 @@ describe("assessment lifecycle", () => {
     expect(
       (await request(app).post("/api/scores").send({ assessmentId, scores: [{ criterionId: 1, score: 4 }] })).status,
     ).toBe(400);
+  });
+
+  it.each([
+    { actor: "clerk-super", userIds: [1, 2, 3] },
+    { actor: "clerk-admin-a", userIds: [2, 3] },
+  ])("keeps the global scorer when $actor adds a participant", async ({ actor, userIds }) => {
+    signInAs("clerk-super");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [{ criterionId: 1, score: 0 }] }).expect(200);
+    signInAs(actor);
+    const saved = await request(app).post("/api/assessments/102/assign").send({ userIds }).expect(200);
+    expect(saved.body.assignedUserIds.sort()).toEqual(userIds);
+    const blocked = await request(app).patch("/api/assessments/102").send({ status: "completed" }).expect(400);
+    const visibleId = actor === "clerk-super" ? 1 : null;
+    const missing = blocked.body.missingSections.filter((section: Row) => section.userId === visibleId);
+    if (actor === "clerk-admin-a") {
+      expect(missing.map((section: Row) => section.userName)).toEqual(["Other participant", "Other participant"]);
+      expect(blocked.body.missingSections.map((section: Row) => section.userId)).not.toContain(1);
+    }
+    signInAs("clerk-super");
+    const retained = await request(app).get("/api/assessments/102").expect(200);
+    expect(retained.body.assignedUserIds.sort()).toEqual([1, 2, 3]);
+    expect(missing.flatMap((section: Row) => section.missingCriteria)).toEqual(["Strategy criterion 2", "Operations criterion 1"]);
+  });
+
+  it("does not create a locked global participant for an empty score save", async () => {
+    signInAs("clerk-super");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [] }).expect(200, []);
+    expect((await request(app).get("/api/assessments/102")).body.assignedUserIds).toEqual([3]);
+  });
+
+  it("retains inactive respondents, rejects their removal and blocks incomplete work", async () => {
+    signInAs("clerk-user-a");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [{ criterionId: 1, score: 0 }] }).expect(200);
+    mock.state.rows.users.find(u => u.id === 3)!.isActive = false;
+    signInAs("clerk-admin-a");
+    const assign = (userIds: number[]) => request(app).post("/api/assessments/102/assign").send({ userIds });
+    await assign([2, 3]).expect(200);
+    await assign([2]).expect(409);
+    await assign([3]).expect(200);
+    const blocked = await request(app).patch("/api/assessments/102").send({ status: "completed" }).expect(400);
+    expect(blocked.body.missingSections.map((s: Row) => s.userId)).toEqual([3, 3]);
+  });
+
+  it("rejects new global, inactive and unknown participants even with a matching company", async () => {
+    mock.state.rows.users.find(u => u.id === 1)!.companyId = 1;
+    mock.state.rows.users.find(u => u.id === 3)!.isActive = false;
+    signInAs("clerk-admin-a");
+    for (const id of [1, 3, 999]) {
+      await request(app).post("/api/assessments/101/assign").send({ userIds: [2, id] }).expect(400);
+    }
+    expect((await request(app).get("/api/assessments/101")).body.assignedUserIds).toEqual([]);
   });
 
   it("allows Super Admins to score and complete a selected company assessment without prior assignment", async () => {

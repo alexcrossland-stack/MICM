@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
-import { usersTable, actionsTable, assessmentCyclesTable, type Action } from "@workspace/db";
-import { eq, and, count, sql } from "drizzle-orm";
+import { usersTable, actionsTable, assessmentCyclesTable, type Action, type User, type QuestionDatabase } from "@workspace/db";
+import { eq, and, inArray } from "drizzle-orm";
 import {
   ListActionsResponse,
   CreateActionBody,
@@ -14,8 +14,9 @@ import {
   ListActionsQueryParams,
   GetActionsSummaryQueryParams,
 } from "@workspace/api-zod";
+import { actionScope, visibleActionLinks } from "../lib/workScope";
 import { requireAuth } from "./auth";
-import { companyWrite, lockActiveScope } from "../lib/companyAccess";
+import { activeCompanyIds, CompanyAccessError, companyWrite, lockActiveScope } from "../lib/companyAccess";
 import { recordAuditEvent } from "../lib/audit";
 
 const router: IRouter = Router();
@@ -42,10 +43,8 @@ function canReadCompany(currentUser: any, companyId: number) {
   return currentUser.role === "super_admin" || currentUser.companyId === companyId;
 }
 
-function canManageAction(currentUser: any, action: any) {
-  if (currentUser.role === "super_admin") return true;
-  if (currentUser.role === "company_admin" && currentUser.companyId === action.companyId) return true;
-  return currentUser.id === action.assignedUserId && currentUser.companyId === action.companyId;
+async function visibleActions(actor: User, actions: Action[], store: QuestionDatabase = db) {
+  return (await visibleActionLinks(actor, actions, store)).map(formatAction);
 }
 
 async function validateActionCompanyReferences(companyId: number, input: { assessmentId?: number | null; assignedUserId?: number | null }) {
@@ -79,7 +78,7 @@ router.get("/actions/summary", requireAuth, async (req: any, res): Promise<void>
     res.status(403).json({ error: "Forbidden" });
     return;
   }
-  const actions = await db.select().from(actionsTable).where(eq(actionsTable.companyId, companyId));
+  const actions = await db.select().from(actionsTable).where(actionScope(currentUser, companyId));
 
   const summary = {
     companyId,
@@ -101,26 +100,20 @@ router.get("/actions", requireAuth, async (req: any, res): Promise<void> => {
   const [currentUser] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, req.clerkUserId));
   if (!currentUser) { res.status(401).json({ error: "Unauthorized" }); return; }
 
-  let actions: Action[];
-  if (currentUser.role === "super_admin" && queryParams.data.companyId) {
-    actions = await db.select().from(actionsTable).where(eq(actionsTable.companyId, queryParams.data.companyId));
-  } else if (currentUser.companyId) {
-    actions = await db.select().from(actionsTable).where(eq(actionsTable.companyId, currentUser.companyId));
-  } else {
-    actions = [];
-  }
-
-  if (queryParams.data.assignedUserId) {
-    actions = (actions as any[]).filter((a: any) => a.assignedUserId === queryParams.data.assignedUserId);
-  }
-  if (queryParams.data.assessmentId) {
-    actions = (actions as any[]).filter((a: any) => a.assessmentId === queryParams.data.assessmentId);
-  }
-  if (queryParams.data.status) {
-    actions = (actions as any[]).filter((a: any) => a.status === queryParams.data.status);
-  }
-
-  res.json(ListActionsResponse.parse((actions as any[]).map(formatAction)));
+  const { companyId, assignedUserId, assessmentId, status } = queryParams.data;
+  const actions = await db.select().from(actionsTable).where(and(
+    actionScope(currentUser, companyId),
+    currentUser.role === "super_admin" && companyId == null
+      ? inArray(actionsTable.companyId, activeCompanyIds()) : undefined,
+    assignedUserId != null ? eq(actionsTable.assignedUserId, assignedUserId) : undefined,
+    assessmentId != null ? eq(actionsTable.assessmentId, assessmentId) : undefined,
+    status != null ? eq(actionsTable.status, status) : undefined,
+  ));
+  const visible = await visibleActionLinks(currentUser, actions);
+  res.json(ListActionsResponse.parse(visible.filter(a =>
+    (assessmentId == null || a.assessmentId === assessmentId) &&
+    (assignedUserId == null || a.assignedUserId === assignedUserId),
+  ).map(formatAction)));
 });
 
 // POST /actions
@@ -184,14 +177,18 @@ router.get("/actions/:id", requireAuth, async (req: any, res): Promise<void> => 
   const [currentUser] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, req.clerkUserId));
   if (!currentUser) { res.status(401).json({ error: "Unauthorized" }); return; }
 
-  const [action] = await db.select().from(actionsTable).where(eq(actionsTable.id, params.data.id));
-  if (!action) { res.status(404).json({ error: "Action not found" }); return; }
-  if (!canReadCompany(currentUser, action.companyId)) {
-    res.status(403).json({ error: "Forbidden" });
+  const [action] = await db.select().from(actionsTable).where(and(
+    actionScope(currentUser), eq(actionsTable.id, params.data.id),
+  ));
+  if (!action) {
+    if (currentUser.role === "company_admin") {
+      const [exists] = await db.select({ id: actionsTable.id }).from(actionsTable).where(eq(actionsTable.id, params.data.id));
+      if (exists) { res.status(403).json({ error: "Forbidden" }); return; }
+    }
+    res.status(404).json({ error: "Action not found" });
     return;
   }
-
-  res.json(GetActionResponse.parse(formatAction(action)));
+  res.json(GetActionResponse.parse((await visibleActions(currentUser, [action]))[0]));
 });
 
 // PATCH /actions/:id
@@ -202,16 +199,23 @@ router.patch("/actions/:id", requireAuth, async (req: any, res): Promise<void> =
   const [currentUser] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, req.clerkUserId));
   if (!currentUser) { res.status(401).json({ error: "Unauthorized" }); return; }
 
-  const [existingAction] = await db.select().from(actionsTable).where(eq(actionsTable.id, params.data.id));
+  const scope = and(actionScope(currentUser), eq(actionsTable.id, params.data.id));
+  const [existingAction] = await db.select().from(actionsTable).where(scope);
   if (!existingAction) { res.status(404).json({ error: "Action not found" }); return; }
-  if (!canManageAction(currentUser, existingAction)) {
-    res.status(403).json({ error: "Forbidden" });
+  if (currentUser.role === "company_user" && Object.keys(req.body ?? {}).some(key => key !== "status")) {
+    res.status(403).json({ error: "Only status can be changed" });
     return;
   }
 
-  const parsed = UpdateActionBody.safeParse(req.body);
+  const parsed = UpdateActionBody.strict().safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
 
+  const status = parsed.data.status;
+  if (!Object.keys(parsed.data).length || (status !== undefined &&
+    (!status || !["not_started", "in_progress", "completed", "on_hold"].includes(status)))) {
+    res.status(400).json({ error: "Select a valid action status" });
+    return;
+  }
   const updates: any = {};
   if (parsed.data.title != null) updates.title = parsed.data.title;
   if (parsed.data.description !== undefined) updates.description = parsed.data.description;
@@ -235,7 +239,8 @@ router.patch("/actions/:id", requireAuth, async (req: any, res): Promise<void> =
   const previousPriority = existingAction.priority;
   await companyWrite(req, res, async tx => {
     await lockActiveScope(tx, existingAction.companyId, currentUser);
-    const [action] = await tx.update(actionsTable).set(updates).where(eq(actionsTable.id, params.data.id)).returning();
+    const [action] = await tx.update(actionsTable).set(updates).where(scope).returning();
+    if (!action) throw new CompanyAccessError(404, "Action not found");
     await recordAuditEvent(req, {
       currentUser,
       eventType: "action.updated",
@@ -250,7 +255,7 @@ router.patch("/actions/:id", requireAuth, async (req: any, res): Promise<void> =
         nextPriority: action.priority,
       },
     }, tx);
-    return GetActionResponse.parse(formatAction(action));
+    return GetActionResponse.parse((await visibleActions(currentUser, [action], tx))[0]);
   });
 });
 

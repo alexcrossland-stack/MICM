@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation } from "wouter";
 import { UserButton } from "@clerk/react";
 import { useCurrentUser } from "@/hooks/useAuth";
@@ -38,33 +38,36 @@ const navItems = [
   { label: "Audit Logs", icon: ShieldCheck, href: "/audit-logs", roles: ["super_admin"] },
 ];
 
+// The role refresh runs in the outer session client. Revoke this membership's
+// cache immediately if a read or save detects a freeze before the next refresh.
+export function watchMembership(client: QueryClient, onRevoked: () => void) {
+  const check = (error: unknown) => {
+    const failure = error as { status?: number; data?: { code?: string } };
+    if (failure?.status === 401 || failure?.data?.code === "MEMBERSHIP_INACTIVE") {
+      onRevoked();
+      client.clear();
+    }
+  };
+  const queries = client.getQueryCache().subscribe(event => {
+    if (event.type === "updated" && event.action.type === "error") check(event.action.error);
+  });
+  const mutations = client.getMutationCache().subscribe(event => {
+    if (event.type === "updated" && event.action.type === "error") check(event.action.error);
+  });
+  return () => { queries(); mutations(); };
+}
+
 export default function AppShell({ children }: { children: ReactNode }) {
   const [location] = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const { role, companyName, isSuperAdmin, accessError } = useCurrentUser();
+  const { role, companyName, isSuperAdmin } = useCurrentUser();
   const { theme, setTheme } = useTheme();
   const client = useQueryClient();
   const [revoked, setRevoked] = useState(false);
 
-  useEffect(() => {
-    if (accessError || revoked) {
-      client.clear();
-      return;
-    }
-    const check = (error: unknown) => {
-      const failure = error as { status?: number; data?: { code?: string } };
-      if (failure?.status === 401 || failure?.data?.code === "MEMBERSHIP_INACTIVE") setRevoked(true);
-    };
-    const queries = client.getQueryCache().subscribe(event => {
-      if (event.type === "updated" && event.action.type === "error") check(event.action.error);
-    });
-    const mutations = client.getMutationCache().subscribe(event => {
-      if (event.type === "updated" && event.action.type === "error") check(event.action.error);
-    });
-    return () => { queries(); mutations(); };
-  }, [client, accessError, revoked]);
+  useEffect(() => watchMembership(client, () => setRevoked(true)), [client]);
 
-  if (accessError || revoked) {
+  if (!role || revoked) {
     return (
       <div role="alert" className="flex items-center justify-center gap-3 min-h-screen">
         Access unavailable.
@@ -73,9 +76,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  if (!role) return null;
 
-  const visibleNav = navItems.filter(n => role ? n.roles.includes(role) : n.href !== "/assessment-questions");
+  const visibleNav = navItems.filter(n => n.roles.includes(role));
 
   const SidebarContent = () => (
     <div className="flex flex-col h-full">

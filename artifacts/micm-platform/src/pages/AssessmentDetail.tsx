@@ -1,4 +1,4 @@
-import { useRoute, Link } from "wouter";
+import { useLocation, useRoute, Link } from "wouter";
 import { useCurrentUser } from "@/hooks/useAuth";
 import { companyScopedPath } from "@/hooks/useSelectedCompany";
 import {
@@ -6,6 +6,7 @@ import {
   useGetAssessmentResults,
   useUpdateAssessment,
   useAssignAssessment,
+  useCreateAssessmentRevision,
   useListCompanyUsers,
   useGetRadarData,
   useGetAssessmentQuestions,
@@ -26,6 +27,7 @@ import { Badge } from "@/components/ui/badge";
 import { useEffect, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { useQueryClient } from "@tanstack/react-query";
@@ -129,17 +131,22 @@ function buildMissingScoreSections(
   });
 }
 
-export function getAssignableAssessmentUsers(users: any[] | undefined) {
-  return (users ?? []).filter((user) => user.isActive !== false);
+export function getAssignableAssessmentUsers<T extends { id: number; role?: string; isActive?: boolean }>(
+  users: T[] | undefined,
+  locked: ReadonlySet<number> = new Set(),
+) {
+  return (users ?? []).filter(user => user.isActive !== false && user.role !== "super_admin" && !locked.has(user.id));
 }
 
 export default function AssessmentDetailPage() {
   const [, params] = useRoute("/assessments/:id");
+  const [, navigate] = useLocation();
   const id = Number(params?.id);
   const { companyId, isCompanyAdmin, isSuperAdmin, userId, clerkUser } = useCurrentUser();
   const qc = useQueryClient();
   const { toast } = useToast();
   const [assignOpen, setAssignOpen] = useState(false);
+  const [revisionName, setRevisionName] = useState<string | null>(null);
   const [selectedUsers, setSelectedUsers] = useState<number[]>([]);
   const [statusUpdating, setStatusUpdating] = useState(false);
   const [selectedCriterionId, setSelectedCriterionId] = useState("");
@@ -149,14 +156,15 @@ export default function AssessmentDetailPage() {
   const [apiMissingScoreSections, setApiMissingScoreSections] = useState<MissingScoreSection[]>([]);
 
   const { data: assessment, isLoading } = useGetAssessment(id);
-  const { data: radarData } = useGetRadarData({ assessmentId: id });
-  const assessmentCompanyId = assessment?.companyId ?? companyId ?? 0;
-  const { data: users } = useListCompanyUsers(assessmentCompanyId, { query: { enabled: !!assessmentCompanyId } as any });
-  const { mutateAsync: updateAssessment } = useUpdateAssessment();
-  const { mutateAsync: assignAssessment } = useAssignAssessment();
   const canManage = isCompanyAdmin || isSuperAdmin;
+  const assessmentCompanyId = assessment?.companyId ?? companyId ?? 0;
+  const { data: users } = useListCompanyUsers(assessmentCompanyId, { query: { enabled: canManage && !!assessmentCompanyId } as any });
+  const { mutateAsync: updateAssessment } = useUpdateAssessment();
+  const { mutateAsync: assignAssessment, isPending: assigning } = useAssignAssessment();
+  const { mutateAsync: createRevision, isPending: revising } = useCreateAssessmentRevision();
   const isAssigned = userId != null && !!assessment?.assignedUserIds?.includes(userId);
-  const canUseEvidenceNotes = canManage || isAssigned;
+  const canUseEvidenceNotes = !!assessment && (canManage || isAssigned);
+  const { data: radarData } = useGetRadarData({ assessmentId: id }, { query: { enabled: canUseEvidenceNotes } as any });
   const { data: results } = useGetAssessmentResults(id, { query: { enabled: !!assessment && canUseEvidenceNotes } as any });
   const { data: questionSet, isLoading: domainsLoading } = useGetAssessmentQuestions(id, undefined, {
     query: { enabled: canUseEvidenceNotes } as any,
@@ -189,8 +197,10 @@ export default function AssessmentDetailPage() {
     if (!criterionStillExists) setSelectedCriterionId("");
   }, [domains, selectedCriterionId]);
 
-  if (isLoading || !assessment) return <div className="flex items-center justify-center h-40"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" /></div>;
+  if (isLoading) return <div className="flex items-center justify-center h-40"><div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary" /></div>;
 
+  if (!assessment || !canUseEvidenceNotes) return <p role="alert">Assessment unavailable</p>;
+  const visibleScores = results?.userScores.filter(score => canManage || score.userId === userId);
   const isMyCompleted = userId != null && assessment.completedUserIds?.includes(userId);
   const canTakeAssessment = (isSuperAdmin || isAssigned) && !isMyCompleted && assessment.status === "active";
   const displayUsers: any[] = [...(users ?? [])];
@@ -212,7 +222,20 @@ export default function AssessmentDetailPage() {
     : [];
   const displayedMissingScoreSections = apiMissingScoreSections.length > 0 ? apiMissingScoreSections : missingScoreSections;
   const canMarkComplete = !!questionSet?.includedCount && !scoresLoading && !domainsLoading && displayedMissingScoreSections.length === 0;
-  const assignableUsers = getAssignableAssessmentUsers(users);
+  const locked = new Set([...assessment.completedUserIds, ...(scores ?? []).map(s => s.userId)]);
+  const assignableUsers = getAssignableAssessmentUsers(users, locked);
+  const selectableIds = new Set(assignableUsers.map(user => user.id));
+  const retainedIds = assessment.assignedUserIds.filter(uid => !selectableIds.has(uid));
+  const inactiveIds = new Set(users?.filter(user => user.isActive === false).map(user => user.id));
+  const missingIds = new Set(displayedMissingScoreSections.map(section => section.userId));
+  const inactiveMissing = retainedIds.filter(uid => inactiveIds.has(uid) && missingIds.has(uid));
+  const outsideMissing = users && retainedIds.some(uid =>
+    missingIds.has(uid) && uid !== userId && !users.some(user => user.id === uid));
+  const participantName = (uid: number) => {
+    const user = displayUsers.find(u => u.id === uid);
+    return user ? [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email
+      : results?.userScores.find(u => u.userId === uid)?.userName ?? `User ${uid}`;
+  };
 
   const radarChartData = radarData ? radarData.domains.map((name: string, i: number) => {
     const point: any = { domain: name };
@@ -233,12 +256,12 @@ export default function AssessmentDetailPage() {
       qc.invalidateQueries();
       toast({ title: `Assessment ${status}` });
     } catch (e: any) {
-      const missingSections = e?.response?.data?.missingSections;
+      const missingSections = e?.data?.missingSections;
       if (Array.isArray(missingSections)) {
         setApiMissingScoreSections(missingSections);
-        setCompletionMessage(e.response.data.error ?? "This assessment still has missing required scores.");
+        setCompletionMessage(e.data.error ?? "This assessment still has missing required scores.");
       }
-      toast({ title: "Error", description: e?.response?.data?.error ?? e.message, variant: "destructive" });
+      toast({ title: "Error", description: e?.data?.error ?? e.message, variant: "destructive" });
     } finally {
       setStatusUpdating(false);
     }
@@ -246,12 +269,27 @@ export default function AssessmentDetailPage() {
 
   async function handleAssign() {
     try {
-      await assignAssessment({ id, data: { userIds: selectedUsers } });
-      qc.invalidateQueries();
+      const userIds = [...retainedIds, ...selectedUsers.filter(uid => selectableIds.has(uid))];
+      await assignAssessment({ id, data: { userIds } });
+      await qc.invalidateQueries();
+      setApiMissingScoreSections([]);
+      setCompletionMessage(null);
       toast({ title: "Users assigned" });
       setAssignOpen(false);
     } catch (e: any) {
       toast({ title: "Error", description: e.message, variant: "destructive" });
+    }
+  }
+
+  async function handleRevision() {
+    if (!isSuperAdmin || !questionSet || !revisionName?.trim()) return;
+    try {
+      const draft = await createRevision({ id, data: { name: revisionName.trim(), expectedQuestionsVersion: questionSet.version } });
+      setRevisionName(null);
+      qc.invalidateQueries();
+      navigate(`/assessments/${draft.id}`);
+    } catch (e: any) {
+      toast({ title: "Could not create revised draft", description: e.message, variant: "destructive" });
     }
   }
 
@@ -322,8 +360,9 @@ export default function AssessmentDetailPage() {
             {scoresLoading || domainsLoading ? "Checking scores" : "Mark Completed"}
           </Button>
         )}
-        {canManage && (
-          <Button size="sm" variant="outline" onClick={() => { setSelectedUsers(assessment.assignedUserIds ?? []); setAssignOpen(true); }} className="gap-2">
+        {canManage && assessment.status !== "completed" && (
+          <Button size="sm" variant="outline" disabled={!users || (assessment.status === "active" && !scores)}
+            onClick={() => { setSelectedUsers(assessment.assignedUserIds.filter(uid => selectableIds.has(uid))); setAssignOpen(true); }} className="gap-2">
             <Users className="w-3.5 h-3.5" />Assign Users
           </Button>
         )}
@@ -352,6 +391,20 @@ export default function AssessmentDetailPage() {
               Required scores are missing. Complete the sections below before marking this assessment completed.
             </p>
             {completionMessage && <p className="text-sm text-yellow-800 dark:text-yellow-300">{completionMessage}</p>}
+            {scores && (inactiveMissing.length > 0 || outsideMissing) && (
+              <div role="alert" className="space-y-2 text-sm">
+                {inactiveMissing.length > 0 && (
+                  <p>Completion is blocked by missing scores from inactive participants: {inactiveMissing.map(participantName).join(", ")}.</p>
+                )}
+                {outsideMissing && <p>A participant outside the company still needs to finish scoring. If they are unavailable, a revised draft can be used.</p>}
+                {isSuperAdmin ? (
+                  <Button size="sm" variant="outline" disabled={!questionSet}
+                    onClick={() => setRevisionName(`${assessment.name.slice(0, 489)} (revision)`)}>
+                    Create revised draft
+                  </Button>
+                ) : <p>Ask a Super Admin to create a revised draft with the same questions.</p>}
+              </div>
+            )}
             <div className="space-y-1.5">
               {displayedMissingScoreSections.slice(0, 8).map((section, index) => (
                 <div key={`${section.userId ?? "none"}-${section.domainName ?? "none"}-${section.categoryName ?? "none"}-${index}`} className="rounded-md border border-yellow-200 bg-background/70 px-3 py-2 text-sm dark:border-yellow-900/60">
@@ -371,7 +424,7 @@ export default function AssessmentDetailPage() {
       )}
 
       {/* Assignees */}
-      <Card className="border-card-border">
+      {canManage && <Card className="border-card-border">
         <CardHeader className="pb-2">
           <CardTitle className="text-base">Participants</CardTitle>
         </CardHeader>
@@ -379,12 +432,11 @@ export default function AssessmentDetailPage() {
           {assessment.assignedUserIds?.length ? (
             <div className="flex flex-wrap gap-2">
               {assessment.assignedUserIds.map((uid: number) => {
-                const u = displayUsers.find((u: any) => u.id === uid);
                 const done = assessment.completedUserIds?.includes(uid);
                 return (
                   <div key={uid} className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium border ${done ? "bg-green-50 border-green-200 text-green-700 dark:bg-green-900/20 dark:border-green-800 dark:text-green-400" : "bg-card border-border text-foreground"}`}>
                     {done && <CheckCircle2 className="w-3 h-3" />}
-                    {u ? [u.firstName, u.lastName].filter(Boolean).join(" ") || u.email : `User ${uid}`}
+                    {participantName(uid)}
                   </div>
                 );
               })}
@@ -393,7 +445,7 @@ export default function AssessmentDetailPage() {
             <p className="text-sm text-muted-foreground">No users assigned yet</p>
           )}
         </CardContent>
-      </Card>
+      </Card>}
 
       {/* Radar chart */}
       {radarChartData.length > 0 && (radarData?.series?.length ?? 0) > 0 && (
@@ -430,7 +482,7 @@ export default function AssessmentDetailPage() {
                 <thead>
                   <tr className="border-b border-border bg-muted/50">
                     <th className="text-left px-4 py-2.5 font-medium text-muted-foreground text-xs">Domain</th>
-                    {results.userScores.map((u: any) => (
+                    {visibleScores?.map((u: any) => (
                       <th key={u.userId} className="text-center px-3 py-2.5 font-medium text-muted-foreground text-xs">{u.userName}</th>
                     ))}
                     <th className="text-center px-3 py-2.5 font-medium text-muted-foreground text-xs">Average</th>
@@ -440,7 +492,7 @@ export default function AssessmentDetailPage() {
                   {results.aggregateScores.map((agg: any, i: number) => (
                     <tr key={agg.domainId} className="border-b border-border/50 last:border-0">
                       <td className="px-4 py-2.5 font-medium text-xs">{agg.domainName}</td>
-                      {results.userScores.map((u: any) => {
+                      {visibleScores?.map((u: any) => {
                         const ds = u.domainScores[i];
                         return <td key={u.userId} className="text-center px-3 py-2.5 text-xs">{ds?.score?.toFixed(1) ?? "—"}</td>;
                       })}
@@ -555,17 +607,49 @@ export default function AssessmentDetailPage() {
         </Card>
       )}
 
+      {isSuperAdmin && revisionName !== null && (
+        <Dialog open onOpenChange={open => { if (!open) setRevisionName(null); }}>
+          <DialogContent>
+            <DialogHeader><DialogTitle>Create revised draft</DialogTitle></DialogHeader>
+            <p className="text-sm text-muted-foreground">
+              Only the questions are copied. Participants, answers and evidence stay on this assessment.
+            </p>
+            <Label htmlFor="revision-name">Draft name</Label>
+            <Input id="revision-name" value={revisionName} maxLength={500} onChange={event => setRevisionName(event.target.value)} />
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setRevisionName(null)}>Cancel</Button>
+              <Button disabled={!revisionName.trim() || revising} onClick={handleRevision}>Create draft</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
       {/* Assign dialog */}
-      <Dialog open={assignOpen} onOpenChange={setAssignOpen}>
+      <Dialog open={assignOpen && canManage && assessment.status !== "completed"} onOpenChange={setAssignOpen}>
         <DialogContent>
           <DialogHeader><DialogTitle>Assign Users</DialogTitle></DialogHeader>
           <div className="space-y-2 max-h-64 overflow-y-auto">
+            {retainedIds.length > 0 && (
+              <>
+                <h3 className="text-sm font-medium">Retained participants</h3>
+                {retainedIds.map(uid => (
+                  <p key={uid} className="px-3 text-sm">
+                    {participantName(uid)}
+                    <span className="block text-xs text-muted-foreground">
+                      {locked.has(uid) ? "Locked to preserve saved answers and completion records."
+                        : inactiveIds.has(uid) ? "Inactive participant" : "Managed outside the company list"}
+                    </span>
+                  </p>
+                ))}
+              </>
+            )}
+            <h3 className="text-sm font-medium">Company users</h3>
             {assignableUsers.length === 0 && (
               <div className="rounded-md border border-dashed border-border px-3 py-4 text-sm text-muted-foreground">
-                No active users are available for this assessment company.
+                No other active company users are available.
               </div>
             )}
-            {assignableUsers.map((u: any) => (
+            {assignableUsers.map(u => (
               <label key={u.id} className="flex items-center gap-3 px-3 py-2.5 rounded-lg hover:bg-muted cursor-pointer">
                 <Checkbox
                   checked={selectedUsers.includes(u.id)}
@@ -578,7 +662,7 @@ export default function AssessmentDetailPage() {
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAssignOpen(false)}>Cancel</Button>
-            <Button onClick={handleAssign}>Save</Button>
+            <Button disabled={assigning} onClick={handleAssign}>Save</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

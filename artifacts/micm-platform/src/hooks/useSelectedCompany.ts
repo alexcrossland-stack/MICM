@@ -10,9 +10,9 @@ function readCompanyIdFromSearch(): number | null {
   return parsed && Number.isFinite(parsed) ? parsed : null;
 }
 
-function readStoredCompanyId(): number | null {
+function readStoredCompanyId(key: string): number | null {
   if (typeof window === "undefined") return null;
-  const value = window.localStorage.getItem(STORAGE_KEY);
+  const value = window.localStorage.getItem(key);
   const parsed = value ? Number(value) : null;
   return parsed && Number.isFinite(parsed) ? parsed : null;
 }
@@ -22,9 +22,10 @@ export function companyScopedPath(path: string, companyId: number | null | undef
 }
 
 export function useSelectedCompany() {
-  const { companyId, isSuperAdmin } = useCurrentUser();
+  const { companyId, isSuperAdmin, userId } = useCurrentUser();
+  const storageKey = `${STORAGE_KEY}:${userId}`;
   const [selectedCompanyId, setSelectedCompanyIdState] = useState<number | null>(() =>
-    readCompanyIdFromSearch() ?? readStoredCompanyId(),
+    isSuperAdmin ? readCompanyIdFromSearch() ?? readStoredCompanyId(storageKey) : null,
   );
 
   useEffect(() => {
@@ -40,8 +41,8 @@ export function useSelectedCompany() {
   const setSelectedCompanyId = (nextCompanyId: number | null) => {
     setSelectedCompanyIdState(nextCompanyId);
     if (typeof window === "undefined") return;
-    if (nextCompanyId) window.localStorage.setItem(STORAGE_KEY, String(nextCompanyId));
-    else window.localStorage.removeItem(STORAGE_KEY);
+    if (nextCompanyId) window.localStorage.setItem(storageKey, String(nextCompanyId));
+    else window.localStorage.removeItem(storageKey);
   };
 
   return {

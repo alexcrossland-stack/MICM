@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { companiesTable, db, usersTable, type User } from "@workspace/db";
-import { eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
 
 export type CompanyTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Store = Pick<CompanyTx, "select">;
@@ -11,13 +11,15 @@ export class CompanyAccessError extends Error {
   }
 }
 
-export async function activeCompanyIds() {
-  const rows = await db.select({ id: companiesTable.id }).from(companiesTable).where(eq(companiesTable.isActive, true));
-  return rows.map(row => row.id);
+export function activeCompanyIds() {
+  return db.select({ id: companiesTable.id }).from(companiesTable).where(eq(companiesTable.isActive, true));
 }
 
-export function currentUsers(companyIds: number[]) {
-  return or(isNull(usersTable.companyId), inArray(usersTable.companyId, companyIds));
+export function currentUsers(companyIds: number[] | ReturnType<typeof activeCompanyIds> = activeCompanyIds()) {
+  return or(
+    and(eq(usersTable.role, "super_admin"), isNull(usersTable.companyId)),
+    inArray(usersTable.companyId, companyIds),
+  );
 }
 
 // Match invitation ordering: companies first, then membership, then invitations.
