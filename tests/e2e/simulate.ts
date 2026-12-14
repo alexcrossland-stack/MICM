@@ -26,6 +26,10 @@ function report(format: "csv" | "pdf" | "xlsx") {
   }, format);
 }
 
+export function retainedAssignments(existing: number[], requested: number[]) {
+  return [...new Set([...existing.filter(id => id === 1), ...requested])];
+}
+
 export async function simulate(page: Page, respondent?: Page) {
   const company = { id: 1, name: "Synthetic", isActive: true };
   const users = ["Respondent", "Inactive"].map((lastName, index) => ({
@@ -45,11 +49,6 @@ export async function simulate(page: Page, respondent?: Page) {
     note: null as { note: string } | null,
     action: { id: 8, title: "Synthetic task", priority: "medium", status: "not_started", companyId: 1 },
   };
-  const cycle = () => ({
-    ...state.created, id: 7, companyId: 1, status: state.status, questionsVersion: 1,
-    createdAt: "2026-01-01T00:00:00Z", assignedUserIds: state.assigned, completedUserIds: [],
-  });
-
   // Nothing falls through to the network. These responses drive the UI, not server policy tests.
   const handler = (userId: 1 | 2) => (route: Route) => {
     const request = route.request();
@@ -61,6 +60,17 @@ export async function simulate(page: Page, respondent?: Page) {
     }
     const reply = (json: unknown, status = 200) => route.fulfill({ status, json });
     const data = request.postDataJSON();
+    const cycle = () => {
+      const visible = state.assigned.filter(id => userId === 1 || id === userId);
+      return {
+        ...state.created, id: 7, companyId: 1, status: state.status, questionsVersion: 1,
+        createdAt: "2026-01-01T00:00:00Z", assignedUserIds: visible,
+        completedUserIds: visible.filter(id => {
+          const answers = id === 1 ? state.scores : state.respondentScores;
+          return questions.every(q => answers.some(answer => answer.assessmentQuestionId === q.id));
+        }),
+      };
+    };
     switch (request.method() + " " + pathname) {
       case "GET /api/users/me/role": return reply(userId === 1
         ? { userId, role: "super_admin", companyId: null }
@@ -92,14 +102,14 @@ export async function simulate(page: Page, respondent?: Page) {
         return reply(cycle());
       case "GET /api/assessments/7/questions": return reply({ questions, version: 1, includedCount: 2 });
       case "POST /api/assessments/7/assign":
-        state.assigned = data.userIds;
+        state.assigned = retainedAssignments(state.assigned, data.userIds);
         return reply(cycle());
       case "GET /api/scores": {
         const requested = new URL(request.url()).searchParams.get("userId");
         return reply([
           ...state.scores.map(s => ({ ...s, userId: 1 })),
           ...state.respondentScores.map(s => ({ ...s, userId: 2 })),
-        ].filter(s => !requested || s.userId === Number(requested)));
+        ].filter(s => (userId === 1 || s.userId === userId) && (!requested || s.userId === Number(requested))));
       }
       case "POST /api/scores":
         if (userId === 2) state.respondentScores = data.scores;

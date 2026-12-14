@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { simulate } from "./simulate";
+import { retainedAssignments, simulate } from "./simulate";
 import { checkDownloads } from "./downloads";
 
 test("offline: real CSV, PDF and Excel renderer through browser downloads", async ({ page }) => {
@@ -9,6 +9,11 @@ test("offline: real CSV, PDF and Excel renderer through browser downloads", asyn
 });
 
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+
+test("offline: an existing global scorer survives either assignment payload", () => {
+  expect(retainedAssignments([1], [2])).toEqual([1, 2]);
+  expect(retainedAssignments([1], [1, 2])).toEqual([1, 2]);
+});
 
 test("offline: create, activate, partially score zero, assign, record evidence and complete", async ({ page, browser }) => {
   const respondent = await browser.newPage({ serviceWorkers: "block" });
@@ -50,6 +55,8 @@ test("offline: create, activate, partially score zero, assign, record evidence a
   await button(respondent, "4").last().click();
   await button(respondent, "Submit Assessment").click();
   await expect(respondent).toHaveURL("https://pilot.invalid/assessments/7");
+  const visible = await respondent.evaluate(async () => (await fetch("/api/assessments/7")).json());
+  expect(visible).toMatchObject({ assignedUserIds: [2], completedUserIds: [2] });
   expect(fixture.respondentScores).toEqual([{ assessmentQuestionId: 11, score: 2 }, { assessmentQuestionId: 12, score: 4 }]);
   expect(fixture.status).toBe("active");
 
