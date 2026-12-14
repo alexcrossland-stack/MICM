@@ -1,10 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
+import { useCompletedRadar } from "@/hooks/useCompletedRadar";
 import { useCurrentUser } from "@/hooks/useAuth";
 import {
   useGetCompanyDashboard,
   useGetSuperAdminReport,
   useListAssessments,
-  useGetRadarData,
   useListCompanies,
   useGetCrossCompanyRadar,
 } from "@workspace/api-client-react";
@@ -24,34 +24,13 @@ import { ScoreGuide } from "@/components/ScoreGuide";
 
 function CompanyDashboard({ companyId }: { companyId: number }) {
   const { data, isLoading: dashLoading } = useGetCompanyDashboard(companyId);
-  const [selectedAssessmentIds, setSelectedAssessmentIds] = useState<number[]>([]);
 
   const { data: assessments } = useListAssessments(undefined, {
     query: { enabled: !!companyId } as any,
   });
 
-  const sortedAssessments = assessments
-    ? [...assessments].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-    : [];
-
-  // Auto-select the most recent completed assessment on first load
-  useEffect(() => {
-    if (!assessments) return;
-    const completed = [...assessments]
-      .filter((a) => a.status === "completed")
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-    setSelectedAssessmentIds(completed.length > 0 ? [completed[0].id] : []);
-  }, [assessments]);
-
-  const [primaryId, ...compareIds] = selectedAssessmentIds;
-
-  const { data: radarData, isLoading: radarLoading } = useGetRadarData(
-    {
-      assessmentId: primaryId ?? 0,
-      compareAssessmentIds: compareIds.length > 0 ? compareIds.join(",") : undefined,
-    },
-    { query: { enabled: selectedAssessmentIds.length > 0 } as any },
-  );
+  const { sortedAssessments, selectedAssessmentIds, setSelectedAssessmentIds, radarData, radarLoading } =
+    useCompletedRadar(assessments, data);
 
   if (dashLoading) {
     return (
@@ -105,7 +84,8 @@ function CompanyDashboard({ companyId }: { companyId: number }) {
                 Maturity Radar
               </CardTitle>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Select assessments to overlay and compare your scores over time
+                {data.completionDateNeedsReview ? "Completion date needs review" :
+                  data.latestCompletedAt ? "Latest completion: " + data.latestCompletedAt.slice(0, 10) : "No completed assessments"}
               </p>
             </div>
             {sortedAssessments.length > 0 && (
@@ -124,7 +104,7 @@ function CompanyDashboard({ companyId }: { companyId: number }) {
             radarData={radarData}
             isLoading={radarLoading}
             chartHeight={300}
-            emptyMessage="Complete an assessment to see your maturity radar chart."
+            emptyMessage={data.completionDateNeedsReview ? "Latest scores unavailable." : "Complete an assessment to see your maturity radar chart."}
           />
           <ScoreGuide variant="compact" />
         </CardContent>
@@ -227,7 +207,8 @@ function SuperAdminDashboard() {
                         {co.completedAssessments} completed assessment{co.completedAssessments !== 1 ? "s" : ""} · {co.activeActions} active action{co.activeActions !== 1 ? "s" : ""}
                       </p>
                     </div>
-                    <ScoreBandText score={co.latestOverallScore} />
+                    {co.completionDateNeedsReview ? <span className="text-xs">Completion date needs review</span>
+                      : <ScoreBandText score={co.latestOverallScore ?? null} />}
                   </div>
                 </Link>
               ))}

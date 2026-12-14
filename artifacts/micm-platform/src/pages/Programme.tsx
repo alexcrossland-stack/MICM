@@ -51,7 +51,7 @@ function ScoreCell({ score }: { score: number | null }) {
           color: score != null && score > 2.5 ? "#14532d" : score != null && score > 1.5 ? "#713f12" : score != null ? "#7f1d1d" : undefined,
         }}
       >
-        {score != null ? score.toFixed(1) : "—"}
+        {score != null ? score.toFixed(2) : "—"}
       </span>
     </td>
   );
@@ -293,7 +293,7 @@ export default function ProgrammePage() {
         <KPICard
           label="Companies"
           value={kpis.participatingCompanies}
-          sub={`${kpis.companiesWithCompletedAssessments} with scores`}
+          sub={`${kpis.companiesWithCompletedAssessments} with completed assessments`}
           icon={Building2}
           highlight="neutral"
         />
@@ -393,6 +393,9 @@ export default function ProgrammePage() {
                   <tr key={row.companyId} className="border-b border-border/30 last:border-0 hover:bg-muted/20 transition-colors">
                     <td className="py-1.5 pr-4 text-xs font-medium">
                       <div>{row.companyName}</div>
+                      <div className="text-[11px] font-normal">
+                        {row.completionDateNeedsReview ? "Completion date needs review" : row.latestCompletedAt?.slice(0, 10)}
+                      </div>
                       <div className="text-[11px] text-muted-foreground font-normal">
                         {[row.sector, row.size].filter(Boolean).join(" · ") || "No profile metadata"}
                       </div>

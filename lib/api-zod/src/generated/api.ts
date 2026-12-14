@@ -362,6 +362,12 @@ export const GetCompanyDashboardParams = zod.object({
 });
 
 export const GetCompanyDashboardResponse = zod.object({
+  completionDateNeedsReview: zod
+    .boolean()
+    .optional()
+    .describe("An undated completion prevents identifying the latest result."),
+  latestAssessmentId: zod.number().nullish(),
+  latestCompletedAt: zod.coerce.date().nullish(),
   companyId: zod.number(),
   totalUsers: zod.number(),
   totalAssessments: zod.number(),
@@ -1320,6 +1326,14 @@ export const GetRadarDataResponse = zod.object({
   domains: zod.array(zod.string()),
   series: zod.array(
     zod.object({
+      completionDateNeedsReview: zod
+        .boolean()
+        .optional()
+        .describe(
+          "An undated completion prevents identifying the latest result.",
+        ),
+      latestAssessmentId: zod.number().nullish(),
+      latestCompletedAt: zod.coerce.date().nullish(),
       questionSetSignature: zod.string().optional(),
       label: zod.string(),
       scores: zod.array(zod.number().nullable()),
@@ -1335,25 +1349,30 @@ export const GetProgressOverTimeQueryParams = zod.object({
   companyId: zod.coerce.number(),
 });
 
-export const GetProgressOverTimeResponse = zod.object({
-  cycles: zod.array(
-    zod.object({
-      questionSetSignature: zod.string().optional(),
-      assessmentId: zod.number(),
-      assessmentName: zod.string(),
-      completedAt: zod.string().nullish(),
-      domainScores: zod.array(
-        zod.object({
-          domainId: zod.number(),
-          domainName: zod.string(),
-          score: zod.number().nullish(),
-          band: zod.string().nullish(),
-        }),
-      ),
-      overallScore: zod.number().nullish(),
-    }),
-  ),
-});
+export const GetProgressOverTimeResponse = zod
+  .object({
+    completionDateNeedsReview: zod.boolean().optional(),
+    cycles: zod.array(
+      zod.object({
+        questionSetSignature: zod.string().optional(),
+        assessmentId: zod.number(),
+        assessmentName: zod.string(),
+        completedAt: zod.string().nullish(),
+        domainScores: zod.array(
+          zod.object({
+            domainId: zod.number(),
+            domainName: zod.string(),
+            score: zod.number().nullish(),
+            band: zod.string().nullish(),
+          }),
+        ),
+        overallScore: zod.number().nullish(),
+      }),
+    ),
+  })
+  .describe(
+    "Dated completed cycles only, oldest first. Undated completions require review and are not ranked.",
+  );
 
 /**
  * @summary List all maturity domains with categories and criteria
@@ -1518,6 +1537,12 @@ export const GetCompanyReportQueryParams = zod.object({
 });
 
 export const GetCompanyReportResponse = zod.object({
+  completionDateNeedsReview: zod
+    .boolean()
+    .optional()
+    .describe("An undated completion prevents identifying the latest result."),
+  latestAssessmentId: zod.number().nullish(),
+  latestCompletedAt: zod.coerce.date().nullish(),
   company: zod.object({
     id: zod.number(),
     name: zod.string(),
@@ -1673,25 +1698,30 @@ export const GetCompanyReportResponse = zod.object({
       ),
     })
     .optional(),
-  progressData: zod.object({
-    cycles: zod.array(
-      zod.object({
-        questionSetSignature: zod.string().optional(),
-        assessmentId: zod.number(),
-        assessmentName: zod.string(),
-        completedAt: zod.string().nullish(),
-        domainScores: zod.array(
-          zod.object({
-            domainId: zod.number(),
-            domainName: zod.string(),
-            score: zod.number().nullish(),
-            band: zod.string().nullish(),
-          }),
-        ),
-        overallScore: zod.number().nullish(),
-      }),
+  progressData: zod
+    .object({
+      completionDateNeedsReview: zod.boolean().optional(),
+      cycles: zod.array(
+        zod.object({
+          questionSetSignature: zod.string().optional(),
+          assessmentId: zod.number(),
+          assessmentName: zod.string(),
+          completedAt: zod.string().nullish(),
+          domainScores: zod.array(
+            zod.object({
+              domainId: zod.number(),
+              domainName: zod.string(),
+              score: zod.number().nullish(),
+              band: zod.string().nullish(),
+            }),
+          ),
+          overallScore: zod.number().nullish(),
+        }),
+      ),
+    })
+    .describe(
+      "Dated completed cycles only, oldest first. Undated completions require review and are not ranked.",
     ),
-  }),
   actions: zod.array(
     zod.object({
       id: zod.number(),
@@ -1756,6 +1786,14 @@ export const GetSuperAdminReportResponse = zod.object({
   totalUsers: zod.number(),
   companySummaries: zod.array(
     zod.object({
+      completionDateNeedsReview: zod
+        .boolean()
+        .optional()
+        .describe(
+          "An undated completion prevents identifying the latest result.",
+        ),
+      latestAssessmentId: zod.number().nullish(),
+      latestCompletedAt: zod.coerce.date().nullish(),
       companyId: zod.number(),
       companyName: zod.string(),
       latestOverallScore: zod.number().nullish(),
@@ -2001,6 +2039,14 @@ export const GetCrossCompanyRadarResponse = zod.object({
   domains: zod.array(zod.string()),
   series: zod.array(
     zod.object({
+      completionDateNeedsReview: zod
+        .boolean()
+        .optional()
+        .describe(
+          "An undated completion prevents identifying the latest result.",
+        ),
+      latestAssessmentId: zod.number().nullish(),
+      latestCompletedAt: zod.coerce.date().nullish(),
       questionSetSignature: zod.string().optional(),
       label: zod.string(),
       scores: zod.array(zod.number().nullable()),
@@ -2097,6 +2143,13 @@ export const GetProgrammeIntelligenceResponse = zod.object({
   }),
   heatmap: zod.array(
     zod.object({
+      completionDateNeedsReview: zod
+        .boolean()
+        .optional()
+        .describe(
+          "An undated completion prevents identifying the latest result.",
+        ),
+      latestAssessmentId: zod.number().nullish(),
       companyId: zod.number(),
       companyName: zod.string(),
       sector: zod.string().nullish(),

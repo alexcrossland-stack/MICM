@@ -50,6 +50,14 @@ const rows: ProgrammeHeatmapRow[] = [
 ];
 
 describe("programme interpretation helpers", () => {
+  it("does not classify an unknown completion as recent or overdue", () => {
+    const uncertain = [{ ...rows[2], completionDateNeedsReview: true }];
+    for (const dateRange of ["last_90", "last_180", "no_recent"] as const) {
+      expect(filterProgrammeHeatmap(uncertain, { sector: "all", size: "all", dateRange }, now)).toEqual([]);
+    }
+    expect(buildSupportCompanies(uncertain, [])[0].reasons).toEqual(["Completion date needs review"]);
+  });
+
   it("filters Programme Intelligence rows by sector, size, and completion timing", () => {
     expect(filterProgrammeHeatmap(rows, { sector: "Manufacturing", size: "all", dateRange: "all" }, now).map((row) => row.companyId))
       .toEqual([1, 2]);

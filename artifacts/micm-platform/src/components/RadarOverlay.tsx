@@ -30,7 +30,7 @@ export function ScoreBandText({ score }: { score: number | null }) {
     : score <= 2 ? "text-orange-600 dark:text-orange-400"
     : score <= 3 ? "text-yellow-600 dark:text-yellow-400"
     : "text-green-600 dark:text-green-400";
-  return <span className={`text-sm font-semibold ${cls}`}>{band} ({score.toFixed(1)})</span>;
+  return <span className={`text-sm font-semibold ${cls}`}>{band} ({score.toFixed(2)})</span>;
 }
 
 export function StatusBadge({ status }: { status: string }) {
@@ -120,7 +120,9 @@ export function AssessmentMultiSelect({
                     <StatusBadge status={a.status} />
                   </div>
                   <div className="flex flex-wrap gap-x-3 mt-0.5 text-xs text-muted-foreground">
-                    {a.endDate ? (
+                    {a.completedAt ? (
+                      <span>Completed {a.completedAt.slice(0, 10)}</span>
+                    ) : a.endDate ? (
                       <span>Ended {formatDate(a.endDate)}</span>
                     ) : a.startDate ? (
                       <span>Started {formatDate(a.startDate)}</span>
@@ -256,6 +258,9 @@ export function OverlayRadarAndTable({
 
   return (
     <div className="grid lg:grid-cols-2 gap-6">
+      {radarData.series.filter(s => s.completionDateNeedsReview).map(s => (
+        <p key={s.label} role="status" className="lg:col-span-2 text-sm text-amber-700">{s.label}: Completion date needs review</p>
+      ))}
       {differentQuestionSets(radarData.series) && <p role="status" className="lg:col-span-2 text-sm text-amber-700">These assessments use different question sets. Scores are shown separately and are not a like-for-like comparison.</p>}
       <ResponsiveContainer width="100%" height={chartHeight}>
         <RadarChart data={chartData}>

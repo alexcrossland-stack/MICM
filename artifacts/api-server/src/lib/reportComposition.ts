@@ -22,6 +22,8 @@ export type ReportComposition = {
     companyName: string;
     sector: string | null | undefined;
     latestAssessmentName: string | null;
+    latestAssessmentId: number | null;
+    completionLabel: string;
     latestOverallScore: number | null;
     completedAssessments: number;
     totalAssessments: number;
@@ -91,6 +93,9 @@ export function composeCompanyReport(
   audience: ReportAudience,
 ): ReportComposition {
   const completedAssessments = report.assessmentCycles.filter((cycle) => cycle.status === "completed").length;
+  const needsReview = report.completionDateNeedsReview;
+  const completionLabel = needsReview ? "Completion date needs review"
+    : report.latestCompletedAt ? new Date(report.latestCompletedAt).toISOString() : "No completed assessments";
   const latestDomainScores = (report.latestResults?.aggregateScores ?? []).map((score) => ({
     domainId: score.domainId,
     domainName: score.domainName,
@@ -136,6 +141,8 @@ export function composeCompanyReport(
       companyName: report.company.name,
       sector: report.company.sector,
       latestAssessmentName: report.latestResults?.assessmentName ?? null,
+      latestAssessmentId: report.latestResults?.assessmentId ?? null,
+      completionLabel,
       latestOverallScore,
       completedAssessments,
       totalAssessments: report.assessmentCycles.length,
@@ -149,9 +156,9 @@ export function composeCompanyReport(
       challengeCount: currentChallenges.length,
     },
     executiveSummary: {
-      headline: buildHeadline(report.company.name, latestOverallScore, openActions),
+      headline: needsReview ? completionLabel : buildHeadline(report.company.name, latestOverallScore, openActions),
       bullets: [
-        ...buildExecutiveBullets(completedAssessments, latestOverallScore, openActions, evidenceNotes, currentChallenges.length, template),
+        ...buildExecutiveBullets(completedAssessments, latestOverallScore, openActions, evidenceNotes, currentChallenges.length, template, needsReview),
         ...(report.latestResults?.questionSet ? [`Question set v${report.latestResults.questionSet.version}: ${report.latestResults.questionSet.includedCount} included questions. ${report.latestResults.questionSet.customised ? "Customised for this assessment; compare only with identical question sets." : "Saved assessment questionnaire."}`] : []),
       ],
     },
@@ -179,7 +186,7 @@ export function composeCompanyReport(
           ? "Benchmarking placeholder: compare this company against programme peers once cohort exports are added."
           : "Benchmarking is reserved for Super Admin report exports.",
     },
-    includedSections: includedSections(template),
+    includedSections: includedSections(template).filter(section => section !== "benchmarking" || audience === "super_admin"),
   };
 }
 
@@ -217,10 +224,11 @@ function buildExecutiveBullets(
   evidenceNotes: number,
   challengeCount: number,
   template: ReportTemplate,
+  needsReview = false,
 ) {
   const bullets = [
-    `${completedAssessments} completed assessment${completedAssessments === 1 ? "" : "s"} are included in this report.`,
-    latestOverallScore == null
+    `Completed assessments: ${completedAssessments}.`,
+    needsReview ? "Latest scores are withheld until the completion date is confirmed." : latestOverallScore == null
       ? "No completed assessment has enough data to calculate an overall score."
       : `Latest overall maturity score is ${latestOverallScore} out of 4.`,
     `${openActions} open action${openActions === 1 ? "" : "s"} remain on the roadmap.`,
