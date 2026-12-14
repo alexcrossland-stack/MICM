@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { db, companiesTable, createQuestionSnapshot, loadAssessmentQuestions, questionTree, type QuestionDatabase } from "@workspace/db";
-import { usersTable, assessmentCyclesTable, assessmentAssigneesTable, scoresTable, criteriaTable, categoriesTable, domainsTable, criterionNotesTable } from "@workspace/db";
+import { usersTable, assessmentCyclesTable, assessmentAssigneesTable, scoresTable, domainsTable, type User, type AssessmentCycle } from "@workspace/db";
 import { eq, and, inArray } from "drizzle-orm";
 import {
   ListAssessmentsResponse,
@@ -15,7 +15,8 @@ import {
   GetAssessmentResultsResponse,
   ListAssessmentsQueryParams,
 } from "@workspace/api-zod";
-import { formatCriterionNote } from "../lib/criterionNotes";
+import { cycleScope, visibleAssignments, scoreScope, participantIds } from "../lib/workScope";
+import { listVisibleNotes } from "../lib/criterionNotes";
 import { requireAuth } from "./auth";
 import { recordAuditEvent } from "../lib/audit";
 import { authorizeQuestions, checkQuestionsVersion, hasQuestionResponses, QuestionError, questionRoute, questionSetPayload } from "../lib/assessmentQuestions";
@@ -37,8 +38,8 @@ function formatUserName(user: any) {
   return [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email || `User ${user.id}`;
 }
 
-async function buildAssessmentCycle(cycle: any) {
-  const assignees = await db.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, cycle.id));
+async function buildAssessmentCycle(cycle: AssessmentCycle, actor: User) {
+  const assignees = await visibleAssignments(cycle, actor);
   return {
     id: cycle.id,
     companyId: cycle.companyId,
@@ -55,7 +56,8 @@ async function buildAssessmentCycle(cycle: any) {
   };
 }
 
-async function getMissingScoreSections(assessmentId: number, store: QuestionDatabase = db): Promise<MissingScoreSection[]> {
+async function getMissingScoreSections(cycle: AssessmentCycle, actor: User, store: QuestionDatabase): Promise<MissingScoreSection[]> {
+  const assessmentId = cycle.id;
   const assignees = await store.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, assessmentId));
   const allCriteria = (await loadAssessmentQuestions(store, assessmentId)).filter(q => q.isIncluded);
   const allDomains = questionTree(allCriteria);
@@ -75,8 +77,7 @@ async function getMissingScoreSections(assessmentId: number, store: QuestionData
     }];
   }
 
-  const userIds = [...new Set(assignees.map((assignee: any) => assignee.userId))];
-  const users = userIds.length > 0 ? await store.select().from(usersTable).where(inArray(usersTable.id, userIds)) : [];
+  const users = await store.select().from(usersTable).where(inArray(usersTable.id, participantIds(cycle, actor)));
   const userById = new Map(users.map((user: any) => [user.id, user]));
   const domainById = new Map(allDomains.map((domain: any) => [domain.id, domain]));
   const categoriesById = new Map(allCategories.map((category: any) => [category.id, category]));
@@ -104,8 +105,8 @@ async function getMissingScoreSections(assessmentId: number, store: QuestionData
 
       const domain = domainById.get(category.domainId);
       missingSections.push({
-        userId: assignee.userId,
-        userName: user ? formatUserName(user) : `User ${assignee.userId}`,
+        userId: user?.id ?? null,
+        userName: user ? formatUserName(user) : "Other participant",
         domainId: domain?.id ?? null,
         domainName: domain?.name ?? null,
         categoryId: category.id,
@@ -127,17 +128,8 @@ router.get("/assessments", requireAuth, async (req: any, res): Promise<void> => 
   const [currentUser] = await db.select().from(usersTable).where(eq(usersTable.clerkUserId, req.clerkUserId));
   if (!currentUser) { res.status(401).json({ error: "Unauthorized" }); return; }
 
-  let cycles;
-  if (currentUser.role === "super_admin") {
-    cycles = queryParams.data.companyId
-      ? await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, queryParams.data.companyId))
-      : await db.select().from(assessmentCyclesTable);
-  } else {
-    if (!currentUser.companyId) { res.json([]); return; }
-    cycles = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, currentUser.companyId));
-  }
-
-  const result = await Promise.all(cycles.map(buildAssessmentCycle));
+  const cycles = await db.select().from(assessmentCyclesTable).where(cycleScope(currentUser, queryParams.data.companyId));
+  const result = await Promise.all(cycles.map(cycle => buildAssessmentCycle(cycle, currentUser)));
   res.json(ListAssessmentsResponse.parse(result));
 });
 
@@ -172,7 +164,7 @@ router.post("/assessments", requireAuth, questionRoute(async (req: any, res): Pr
   return created;
   });
 
-  res.status(201).json(GetAssessmentResponse.parse(await buildAssessmentCycle(cycle)));
+  res.status(201).json(GetAssessmentResponse.parse(await buildAssessmentCycle(cycle, currentUser)));
 }));
 
 // GET /assessments/:id
@@ -191,7 +183,12 @@ router.get("/assessments/:id", requireAuth, async (req: any, res): Promise<void>
     return;
   }
 
-  res.json(GetAssessmentResponse.parse(await buildAssessmentCycle(cycle)));
+  if (currentUser.role === "company_user") {
+    const [assigned] = await db.select({ id: assessmentCyclesTable.id }).from(assessmentCyclesTable)
+      .where(and(eq(assessmentCyclesTable.id, cycle.id), cycleScope(currentUser)));
+    if (!assigned) { res.status(404).json({ error: "Assessment not found" }); return; }
+  }
+  res.json(GetAssessmentResponse.parse(await buildAssessmentCycle(cycle, currentUser)));
 });
 
 // PATCH /assessments/:id
@@ -232,7 +229,7 @@ router.patch("/assessments/:id", requireAuth, questionRoute(async (req: any, res
     }
     if (updates.status === "completed") {
       if (existingCycle.status !== "active") throw new QuestionError(400, "Activate the assessment before completion");
-      const missingSections = await getMissingScoreSections(existingCycle.id, tx);
+      const missingSections = await getMissingScoreSections(existingCycle, currentUser, tx);
       if (missingSections.length) return { missingSections };
     }
   }
@@ -255,7 +252,7 @@ router.patch("/assessments/:id", requireAuth, questionRoute(async (req: any, res
   return { cycle };
   });
   if (outcome.missingSections) { res.status(400).json({ error: "Assessment cannot be completed while required scores are missing.", missingSections: outcome.missingSections }); return; }
-  res.json(GetAssessmentResponse.parse(await buildAssessmentCycle(outcome.cycle)));
+  res.json(GetAssessmentResponse.parse(await buildAssessmentCycle(outcome.cycle, currentUser)));
 }));
 
 // POST /assessments/:id/assign
@@ -296,7 +293,7 @@ router.post("/assessments/:id/assign", requireAuth, questionRoute(async (req: an
   return cycle;
   });
 
-  res.json(GetAssessmentResponse.parse(await buildAssessmentCycle(cycle)));
+  res.json(GetAssessmentResponse.parse(await buildAssessmentCycle(cycle, currentUser)));
 }));
 
 // GET /assessments/:id/results
@@ -315,12 +312,13 @@ router.get("/assessments/:id/results", requireAuth, questionRoute(async (req: an
   }
 
   await authorizeQuestions(db, cycle, currentUser);
-  const assignees = await db.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, params.data.id));
+  const assignees = await visibleAssignments(cycle, currentUser);
   const allDomains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
   const allCriteria = (await loadAssessmentQuestions(db, cycle.id)).filter(q => q.isIncluded);
   const allCategories = questionTree(allCriteria).flatMap(d => d.categories);
-  const allScores = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, params.data.id));
-  const allCriterionNotes = await db.select().from(criterionNotesTable).where(eq(criterionNotesTable.assessmentId, params.data.id));
+  const allScores = await db.select({
+    userId: scoresTable.userId, assessmentQuestionId: scoresTable.assessmentQuestionId, score: scoresTable.score,
+  }).from(scoresTable).where(scoreScope(cycle));
 
   const criterionToDomain: Record<number, { domainId: number; domainName: string }> = {};
   const categoryMap: Record<number, number> = {};
@@ -335,14 +333,8 @@ router.get("/assessments/:id/results", requireAuth, questionRoute(async (req: an
   const usersInAssessment = userIds.length > 0
     ? await db.select().from(usersTable).where(inArray(usersTable.id, userIds))
     : [];
-  const noteAuthorIds = [...new Set(allCriterionNotes.map((note: any) => note.authorUserId))];
-  const noteAuthors = noteAuthorIds.length > 0
-    ? await db.select().from(usersTable).where(inArray(usersTable.id, noteAuthorIds))
-    : [];
-  const noteAuthorById = new Map(noteAuthors.map((author: any) => [author.id, author]));
-
-  const userScores = usersInAssessment.map((u: any) => {
-    const userScoreList = allScores.filter(s => s.userId === u.id);
+  function domainsForUser(userId: number) {
+    const userScoreList = allScores.filter(s => s.userId === userId);
     const domainScoreMap: Record<number, number[]> = {};
     for (const s of userScoreList) {
       const info = criterionToDomain[s.assessmentQuestionId];
@@ -361,6 +353,11 @@ router.get("/assessments/:id/results", requireAuth, questionRoute(async (req: an
         band: avg != null ? (avg <= 1 ? "Critical" : avg <= 2 ? "Weak" : avg <= 3 ? "Developing" : "Strong") : null,
       };
     });
+    return domainScores;
+  }
+
+  const userScores = usersInAssessment.map(u => {
+    const domainScores = domainsForUser(u.id);
     const validDomainScores = domainScores.filter(d => d.score != null).map(d => d.score as number);
     const overallScore = validDomainScores.length > 0 ? Math.round(validDomainScores.reduce((a, b) => a + b, 0) / validDomainScores.length * 100) / 100 : null;
     const assignee = assignees.find((a: any) => a.userId === u.id);
@@ -375,8 +372,8 @@ router.get("/assessments/:id/results", requireAuth, questionRoute(async (req: an
 
   // Aggregate across all users
   const aggregateMap: Record<number, number[]> = {};
-  for (const us of userScores) {
-    for (const ds of us.domainScores) {
+  for (const userId of new Set(allScores.map(score => score.userId))) {
+    for (const ds of domainsForUser(userId)) {
       if (ds.score != null) {
         if (!aggregateMap[ds.domainId]) aggregateMap[ds.domainId] = [];
         aggregateMap[ds.domainId].push(ds.score);
@@ -399,7 +396,7 @@ router.get("/assessments/:id/results", requireAuth, questionRoute(async (req: an
     assessmentName: cycle.name,
     userScores,
     aggregateScores,
-    criterionNotes: allCriterionNotes.map((note: any) => formatCriterionNote(note, noteAuthorById.get(note.authorUserId), allCriteria.find(q => q.id === note.assessmentQuestionId))),
+    criterionNotes: await listVisibleNotes(cycle.companyId, [cycle.id], currentUser, allCriteria),
     questionSet: await questionSetPayload(db, cycle),
   }));
 }));

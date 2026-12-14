@@ -18,6 +18,7 @@ import {
   CleanupCompanyParams,
   CleanupCompanyResponse,
 } from "@workspace/api-zod";
+import { actionScope, cycleScope, scoreScope } from "../lib/workScope";
 import { requireAuth } from "./auth";
 import { recordAuditEvent } from "../lib/audit";
 import {
@@ -475,25 +476,29 @@ router.get("/companies/:id/dashboard", requireAuth, async (req: any, res): Promi
 
   const companyId = params.data.id;
 
-  const [totalUsersResult] = await db.select({ count: count() }).from(usersTable).where(eq(usersTable.companyId, companyId));
-  const [totalAssessmentsResult] = await db.select({ count: count() }).from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, companyId));
-  const [completedAssessmentsResult] = await db.select({ count: count() }).from(assessmentCyclesTable).where(and(eq(assessmentCyclesTable.companyId, companyId), eq(assessmentCyclesTable.status, "completed")));
-  const [activeActionsResult] = await db.select({ count: count() }).from(actionsTable).where(and(eq(actionsTable.companyId, companyId), sql`${actionsTable.status} != 'completed'`));
-  const [completedActionsResult] = await db.select({ count: count() }).from(actionsTable).where(and(eq(actionsTable.companyId, companyId), eq(actionsTable.status, "completed")));
+  const cycles = cycleScope(currentUser, companyId);
+  const actions = actionScope(currentUser, companyId);
+  const [totalUsersResult] = await db.select({ count: count() }).from(usersTable).where(and(
+    eq(usersTable.companyId, companyId), currentUser.role === "company_user" ? eq(usersTable.id, currentUser.id) : undefined,
+  ));
+  const [totalAssessmentsResult] = await db.select({ count: count() }).from(assessmentCyclesTable).where(cycles);
+  const [completedAssessmentsResult] = await db.select({ count: count() }).from(assessmentCyclesTable).where(and(cycles, eq(assessmentCyclesTable.status, "completed")));
+  const [activeActionsResult] = await db.select({ count: count() }).from(actionsTable).where(and(actions, sql`${actionsTable.status} != 'completed'`));
+  const [completedActionsResult] = await db.select({ count: count() }).from(actionsTable).where(and(actions, eq(actionsTable.status, "completed")));
 
   // Domain summaries from latest completed assessment
   const allDomains = await db.select().from(domainsTable).orderBy(domainsTable.orderIndex);
   const domainSummaries: { domainId: number; domainName: string; averageScore: number | null; band: string | null }[] = allDomains.map(d => ({ domainId: d.id, domainName: d.name, averageScore: null, band: null }));
 
   const latestCycle = await db.select().from(assessmentCyclesTable)
-    .where(and(eq(assessmentCyclesTable.companyId, companyId), eq(assessmentCyclesTable.status, "completed")))
+    .where(and(cycles, eq(assessmentCyclesTable.status, "completed")))
     .orderBy(sql`${assessmentCyclesTable.updatedAt} desc`)
     .limit(1);
 
   if (latestCycle.length > 0) {
     const cycleId = latestCycle[0].id;
     const scoreContext = await questionScoreContext(cycleId);
-    const scores = await db.select().from(scoresTable).where(eq(scoresTable.assessmentId, cycleId));
+    const scores = await db.select().from(scoresTable).where(scoreScope(latestCycle[0]));
     const domainScoreMap: Record<number, number[]> = {};
     for (const s of scores) {
       const domainId = scoreContext.domainByQuestionId[s.assessmentQuestionId];
