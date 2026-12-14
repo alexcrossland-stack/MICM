@@ -45,6 +45,7 @@ async function buildAssessmentCycle(cycle: any) {
     name: cycle.name,
     description: cycle.description,
     status: cycle.status,
+    completedAt: cycle.completedAt?.toISOString() ?? null,
     questionsVersion: cycle.questionsVersion,
     startDate: cycle.startDate instanceof Date ? cycle.startDate.toISOString() : cycle.startDate,
     endDate: cycle.endDate instanceof Date ? cycle.endDate.toISOString() : cycle.endDate,
@@ -234,6 +235,9 @@ router.patch("/assessments/:id", requireAuth, questionRoute(async (req: any, res
       if (existingCycle.status !== "active") throw new QuestionError(400, "Activate the assessment before completion");
       const missingSections = await getMissingScoreSections(existingCycle.id, tx);
       if (missingSections.length) return { missingSections };
+      // The cycle is locked above. Metadata edits and idempotent retries must
+      // never change the point at which this result became final.
+      updates.completedAt = new Date();
     }
   }
   const [cycle] = await tx.update(assessmentCyclesTable).set(updates).where(eq(assessmentCyclesTable.id, params.data.id)).returning();

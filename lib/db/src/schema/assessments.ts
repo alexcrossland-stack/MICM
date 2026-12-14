@@ -14,6 +14,7 @@ export const assessmentCyclesTable = pgTable("assessment_cycles", {
   questionsOrigin: text("questions_origin").notNull().default("catalogue_copy"),
   startDate: timestamp("start_date", { withTimezone: true }),
   endDate: timestamp("end_date", { withTimezone: true }),
+  completedAt: timestamp("completed_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });

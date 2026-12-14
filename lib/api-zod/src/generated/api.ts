@@ -625,6 +625,12 @@ export const ListAssessmentsQueryParams = zod.object({
 });
 
 export const ListAssessmentsResponseItem = zod.object({
+  completedAt: zod
+    .string()
+    .nullish()
+    .describe(
+      "Immutable cycle completion time in ISO 8601, or null for unfinished or undated historic cycles.",
+    ),
   questionsVersion: zod.number().min(1).optional(),
   id: zod.number(),
   companyId: zod.number(),
@@ -659,6 +665,12 @@ export const GetAssessmentParams = zod.object({
 });
 
 export const GetAssessmentResponse = zod.object({
+  completedAt: zod
+    .string()
+    .nullish()
+    .describe(
+      "Immutable cycle completion time in ISO 8601, or null for unfinished or undated historic cycles.",
+    ),
   questionsVersion: zod.number().min(1).optional(),
   id: zod.number(),
   companyId: zod.number(),
@@ -697,6 +709,12 @@ export const UpdateAssessmentBody = zod.object({
 });
 
 export const UpdateAssessmentResponse = zod.object({
+  completedAt: zod
+    .string()
+    .nullish()
+    .describe(
+      "Immutable cycle completion time in ISO 8601, or null for unfinished or undated historic cycles.",
+    ),
   questionsVersion: zod.number().min(1).optional(),
   id: zod.number(),
   companyId: zod.number(),
@@ -1068,6 +1086,12 @@ export const AssignAssessmentBody = zod.object({
 });
 
 export const AssignAssessmentResponse = zod.object({
+  completedAt: zod
+    .string()
+    .nullish()
+    .describe(
+      "Immutable cycle completion time in ISO 8601, or null for unfinished or undated historic cycles.",
+    ),
   questionsVersion: zod.number().min(1).optional(),
   id: zod.number(),
   companyId: zod.number(),
@@ -1549,6 +1573,12 @@ export const GetCompanyReportResponse = zod.object({
   }),
   assessmentCycles: zod.array(
     zod.object({
+      completedAt: zod
+        .string()
+        .nullish()
+        .describe(
+          "Immutable cycle completion time in ISO 8601, or null for unfinished or undated historic cycles.",
+        ),
       questionsVersion: zod.number().min(1).optional(),
       id: zod.number(),
       companyId: zod.number(),

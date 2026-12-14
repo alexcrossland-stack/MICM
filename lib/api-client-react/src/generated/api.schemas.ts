@@ -356,6 +356,11 @@ export const AssessmentCycleStatus = {
 } as const;
 
 export interface AssessmentCycle {
+  /**
+   * Immutable cycle completion time in ISO 8601, or null for unfinished or undated historic cycles.
+   * @nullable
+   */
+  completedAt?: string | null;
   /** @minimum 1 */
   questionsVersion?: number;
   id: number;

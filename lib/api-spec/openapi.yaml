@@ -1568,6 +1568,9 @@ components:
     AssessmentCycle:
       type: object
       properties:
+        completedAt:
+          type: ["string", "null"]
+          description: Immutable cycle completion time in ISO 8601, or null for unfinished or undated historic cycles.
         questionsVersion: { type: integer, minimum: 1 }
         id:
           type: integer
