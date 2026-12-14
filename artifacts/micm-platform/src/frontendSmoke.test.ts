@@ -446,6 +446,11 @@ vi.mock("@workspace/api-client-react", () => {
     useListAuditLogs: () => result(auditLogs),
     useListAssessments: () => result(assessments),
     useListCompanies: () => result(companies),
+    useListUsers: () => result([{ id: 2, email: "admin@acme.test", role: "company_admin", isActive: true }]),
+    useListInvitations: () => result([]),
+    useCreateInvitation: () => result(undefined),
+    useCancelInvitation: () => result(undefined),
+    useUpdateUser: () => result(undefined),
     useListCompanyUsers: () => result([
       { id: 2, firstName: "Admin", lastName: "A", email: "admin@acme.test", role: "company_admin" },
       { id: 3, firstName: "User", lastName: "A", email: "user@acme.test", role: "company_user" },
@@ -471,6 +476,7 @@ import CompaniesPage, { companyArchiveConfirmationMatches } from "./pages/Compan
 import Dashboard from "./pages/Dashboard";
 import ProgrammePage from "./pages/Programme";
 import ReportsPage from "./pages/Reports";
+import UsersPage from "./pages/Users";
 
 function setRole(role: SmokeRole, userId = role === "company_user" ? 3 : 2) {
   smokeState.currentUser = {
@@ -496,6 +502,13 @@ describe("frontend smoke coverage", () => {
     smokeState.path = "/";
     smokeState.assessmentId = "101";
     setRole("company_admin");
+  });
+
+  it("separates new invitations from account recovery and hides self-archive", () => {
+    const users = render(React.createElement(UsersPage));
+    expect(users).toContain("Invite new user");
+    expect(users).toContain("Recover existing account");
+    expect(users).not.toContain(">Archive<");
   });
 
   it("shows role-appropriate navigation for Super Admin, Company Admin, and Company User", () => {

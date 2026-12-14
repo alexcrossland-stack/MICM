@@ -275,27 +275,6 @@ export interface UpdateUserBody {
   isActive?: boolean | null;
 }
 
-export type UserPasswordResetResponseProvider =
-  (typeof UserPasswordResetResponseProvider)[keyof typeof UserPasswordResetResponseProvider];
-
-export const UserPasswordResetResponseProvider = {
-  clerk: "clerk",
-} as const;
-
-export type UserPasswordResetResponseStatus =
-  (typeof UserPasswordResetResponseStatus)[keyof typeof UserPasswordResetResponseStatus];
-
-export const UserPasswordResetResponseStatus = {
-  requested: "requested",
-} as const;
-
-export interface UserPasswordResetResponse {
-  userId: number;
-  email: string;
-  provider: UserPasswordResetResponseProvider;
-  status: UserPasswordResetResponseStatus;
-}
-
 export type InvitationSummaryRole =
   (typeof InvitationSummaryRole)[keyof typeof InvitationSummaryRole];
 

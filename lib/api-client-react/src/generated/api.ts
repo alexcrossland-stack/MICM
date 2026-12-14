@@ -74,7 +74,6 @@ import type {
   UpdateUserBody,
   UpsertMaturityTargetBody,
   User,
-  UserPasswordResetResponse,
   UserRole,
 } from "./api.schemas";
 
@@ -1170,7 +1169,7 @@ export const updateUser = async (
 };
 
 export const getUpdateUserMutationOptions = <
-  TError = ErrorType<unknown>,
+  TError = ErrorType<void>,
   TContext = unknown,
 >(options?: {
   mutation?: UseMutationOptions<
@@ -1211,13 +1210,13 @@ export type UpdateUserMutationResult = NonNullable<
   Awaited<ReturnType<typeof updateUser>>
 >;
 export type UpdateUserMutationBody = BodyType<UpdateUserBody>;
-export type UpdateUserMutationError = ErrorType<unknown>;
+export type UpdateUserMutationError = ErrorType<void>;
 
 /**
  * @summary Update a user
  */
 export const useUpdateUser = <
-  TError = ErrorType<unknown>,
+  TError = ErrorType<void>,
   TContext = unknown,
 >(options?: {
   mutation?: UseMutationOptions<
@@ -1234,93 +1233,6 @@ export const useUpdateUser = <
   TContext
 > => {
   return useMutation(getUpdateUserMutationOptions(options));
-};
-
-/**
- * @summary Trigger a Clerk-managed password setup/reset email
- */
-export const getTriggerUserPasswordResetUrl = (id: number) => {
-  return `/api/users/${id}/password-reset`;
-};
-
-export const triggerUserPasswordReset = async (
-  id: number,
-  options?: RequestInit,
-): Promise<UserPasswordResetResponse> => {
-  return customFetch<UserPasswordResetResponse>(
-    getTriggerUserPasswordResetUrl(id),
-    {
-      ...options,
-      method: "POST",
-    },
-  );
-};
-
-export const getTriggerUserPasswordResetMutationOptions = <
-  TError = ErrorType<unknown>,
-  TContext = unknown,
->(options?: {
-  mutation?: UseMutationOptions<
-    Awaited<ReturnType<typeof triggerUserPasswordReset>>,
-    TError,
-    { id: number },
-    TContext
-  >;
-  request?: SecondParameter<typeof customFetch>;
-}): UseMutationOptions<
-  Awaited<ReturnType<typeof triggerUserPasswordReset>>,
-  TError,
-  { id: number },
-  TContext
-> => {
-  const mutationKey = ["triggerUserPasswordReset"];
-  const { mutation: mutationOptions, request: requestOptions } = options
-    ? options.mutation &&
-      "mutationKey" in options.mutation &&
-      options.mutation.mutationKey
-      ? options
-      : { ...options, mutation: { ...options.mutation, mutationKey } }
-    : { mutation: { mutationKey }, request: undefined };
-
-  const mutationFn: MutationFunction<
-    Awaited<ReturnType<typeof triggerUserPasswordReset>>,
-    { id: number }
-  > = (props) => {
-    const { id } = props ?? {};
-
-    return triggerUserPasswordReset(id, requestOptions);
-  };
-
-  return { mutationFn, ...mutationOptions };
-};
-
-export type TriggerUserPasswordResetMutationResult = NonNullable<
-  Awaited<ReturnType<typeof triggerUserPasswordReset>>
->;
-
-export type TriggerUserPasswordResetMutationError = ErrorType<unknown>;
-
-/**
- * @summary Trigger a Clerk-managed password setup/reset email
- */
-export const useTriggerUserPasswordReset = <
-  TError = ErrorType<unknown>,
-  TContext = unknown,
->(options?: {
-  mutation?: UseMutationOptions<
-    Awaited<ReturnType<typeof triggerUserPasswordReset>>,
-    TError,
-    { id: number },
-    TContext
-  >;
-  request?: SecondParameter<typeof customFetch>;
-}): UseMutationResult<
-  Awaited<ReturnType<typeof triggerUserPasswordReset>>,
-  TError,
-  { id: number },
-  TContext
-> => {
-  return useMutation(getTriggerUserPasswordResetMutationOptions(options));
 };
 
 /**

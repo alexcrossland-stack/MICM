@@ -564,13 +564,6 @@ export const UpdateUserResponse = zod.object({
 });
 
 /**
- * @summary Trigger a Clerk-managed password setup/reset email
- */
-export const TriggerUserPasswordResetParams = zod.object({
-  id: zod.coerce.number(),
-});
-
-/**
  * @summary List pending invitations
  */
 export const ListInvitationsQueryParams = zod.object({
