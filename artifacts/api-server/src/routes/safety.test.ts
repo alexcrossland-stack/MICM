@@ -1301,6 +1301,49 @@ describe("assessment lifecycle", () => {
     ).toBe(400);
   });
 
+  it.each([
+    { actor: "clerk-super", userIds: [1, 2, 3] },
+    { actor: "clerk-admin-a", userIds: [2, 3] },
+  ])("keeps the global scorer when $actor adds a participant", async ({ actor, userIds }) => {
+    signInAs("clerk-super");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [{ criterionId: 1, score: 0 }] }).expect(200);
+    signInAs(actor);
+    const saved = await request(app).post("/api/assessments/102/assign").send({ userIds }).expect(200);
+    expect(saved.body.assignedUserIds.sort()).toEqual([1, 2, 3]);
+    const blocked = await request(app).patch("/api/assessments/102").send({ status: "completed" }).expect(400);
+    const missing = blocked.body.missingSections.filter((section: Row) => section.userId === 1);
+    expect(missing.flatMap((section: Row) => section.missingCriteria)).toEqual(["Strategy criterion 2", "Operations criterion 1"]);
+  });
+
+  it("does not create a locked global participant for an empty score save", async () => {
+    signInAs("clerk-super");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [] }).expect(200, []);
+    expect((await request(app).get("/api/assessments/102")).body.assignedUserIds).toEqual([3]);
+  });
+
+  it("retains inactive respondents, rejects their removal and blocks incomplete work", async () => {
+    signInAs("clerk-user-a");
+    await request(app).post("/api/scores").send({ assessmentId: 102, scores: [{ criterionId: 1, score: 0 }] }).expect(200);
+    mock.state.rows.users.find(u => u.id === 3)!.isActive = false;
+    signInAs("clerk-admin-a");
+    const assign = (userIds: number[]) => request(app).post("/api/assessments/102/assign").send({ userIds });
+    await assign([2, 3]).expect(200);
+    await assign([2]).expect(409);
+    await assign([3]).expect(200);
+    const blocked = await request(app).patch("/api/assessments/102").send({ status: "completed" }).expect(400);
+    expect(blocked.body.missingSections.map((s: Row) => s.userId)).toEqual([3, 3]);
+  });
+
+  it("rejects new global, inactive and unknown participants even with a matching company", async () => {
+    mock.state.rows.users.find(u => u.id === 1)!.companyId = 1;
+    mock.state.rows.users.find(u => u.id === 3)!.isActive = false;
+    signInAs("clerk-admin-a");
+    for (const id of [1, 3, 999]) {
+      await request(app).post("/api/assessments/101/assign").send({ userIds: [2, id] }).expect(400);
+    }
+    expect((await request(app).get("/api/assessments/101")).body.assignedUserIds).toEqual([]);
+  });
+
   it("allows Super Admins to score and complete a selected company assessment without prior assignment", async () => {
     signInAs("clerk-super");
     const createResponse = await request(app)

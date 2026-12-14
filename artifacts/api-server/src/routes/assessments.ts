@@ -37,8 +37,8 @@ function formatUserName(user: any) {
   return [user.firstName, user.lastName].filter(Boolean).join(" ") || user.email || `User ${user.id}`;
 }
 
-async function buildAssessmentCycle(cycle: any) {
-  const assignees = await db.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, cycle.id));
+async function buildAssessmentCycle(cycle: any, store: QuestionDatabase = db) {
+  const assignees = await store.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, cycle.id));
   return {
     id: cycle.id,
     companyId: cycle.companyId,
@@ -137,7 +137,7 @@ router.get("/assessments", requireAuth, async (req: any, res): Promise<void> => 
     cycles = await db.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.companyId, currentUser.companyId));
   }
 
-  const result = await Promise.all(cycles.map(buildAssessmentCycle));
+  const result = await Promise.all(cycles.map(cycle => buildAssessmentCycle(cycle)));
   res.json(ListAssessmentsResponse.parse(result));
 });
 
@@ -272,31 +272,47 @@ router.post("/assessments/:id/assign", requireAuth, questionRoute(async (req: an
   const parsed = AssignAssessmentBody.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.message }); return; }
 
-  const cycle = await db.transaction(async tx => {
-  const [cycle] = await tx.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, params.data.id)).for("update");
-  await authorizeQuestions(tx, cycle, currentUser, true);
-  if (cycle.status === "completed") throw new QuestionError(409, "Completed assessment participants cannot be changed");
-  if (parsed.data.userIds.length > 0) {
-    const assignees = await tx.select().from(usersTable).where(inArray(usersTable.id, parsed.data.userIds));
-    const allAssigneesInCompany =
-      assignees.length === parsed.data.userIds.length &&
-      assignees.every((user: any) => user.isActive && user.companyId === cycle.companyId);
-    if (!allAssigneesInCompany) {
-      throw new QuestionError(400, "Assignees must be active and belong to the assessment company");
-    }
-  }
+  const result = await db.transaction(async tx => {
+    const [record] = await tx.select().from(assessmentCyclesTable).where(eq(assessmentCyclesTable.id, params.data.id)).for("update");
+    const cycle = await authorizeQuestions(tx, record, currentUser, true);
+    if (cycle.status === "completed") throw new QuestionError(409, "Completed assessment participants cannot be changed");
 
-  const existing = await tx.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, cycle.id));
-  const removed = existing.filter(a => !parsed.data.userIds.includes(a.userId));
-  const responses = await tx.select().from(scoresTable).where(eq(scoresTable.assessmentId, cycle.id));
-  if (removed.some(a => a.completedAt || responses.some(s => s.userId === a.userId))) throw new QuestionError(409, "Participants with saved answers cannot be removed");
-  for (const a of removed) await tx.delete(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.id, a.id));
-  const added = parsed.data.userIds.filter(userId => !existing.some(a => a.userId === userId));
-  if (added.length) await tx.insert(assessmentAssigneesTable).values(added.map(userId => ({ assessmentId: cycle.id, userId })));
-  return cycle;
+    const existing = await tx.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, cycle.id));
+    const existingIds = new Set(existing.map(a => a.userId));
+    const requested = new Set(parsed.data.userIds);
+    if (requested.size !== parsed.data.userIds.length) throw new QuestionError(400, "Duplicate participant IDs");
+    const added = [...requested].filter(id => !existingIds.has(id));
+    const omitted = existing.filter(a => !requested.has(a.userId));
+
+    // Retained rows need no revalidation. Only scoring can enrol a global user.
+    const changedIds = [...added, ...omitted.map(a => a.userId)];
+    const changedUsers = changedIds.length ? await tx.select({
+      id: usersTable.id, role: usersTable.role, companyId: usersTable.companyId, isActive: usersTable.isActive,
+    }).from(usersTable).where(inArray(usersTable.id, changedIds)).for("share") : [];
+    const byId = new Map(changedUsers.map(user => [user.id, user]));
+    for (const id of added) {
+      const user = byId.get(id);
+      if (!user?.isActive || user.companyId !== cycle.companyId || user.role === "super_admin") {
+        throw new QuestionError(400, "Assignees must be active and belong to the assessment company");
+      }
+    }
+
+    const removed = omitted.filter(a => byId.get(a.userId)?.role !== "super_admin");
+    if (removed.length) {
+      const [answer] = await tx.select({ id: scoresTable.id }).from(scoresTable).where(and(
+        eq(scoresTable.assessmentId, cycle.id),
+        inArray(scoresTable.userId, removed.map(a => a.userId)),
+      )).limit(1);
+      if (answer || removed.some(a => a.completedAt != null)) {
+        throw new QuestionError(409, "Participants with saved answers cannot be removed");
+      }
+      await tx.delete(assessmentAssigneesTable).where(inArray(assessmentAssigneesTable.id, removed.map(a => a.id)));
+    }
+    if (added.length) await tx.insert(assessmentAssigneesTable).values(added.map(userId => ({ assessmentId: cycle.id, userId })));
+    return buildAssessmentCycle(cycle, tx);
   });
 
-  res.json(GetAssessmentResponse.parse(await buildAssessmentCycle(cycle)));
+  res.json(GetAssessmentResponse.parse(result));
 }));
 
 // GET /assessments/:id/results
