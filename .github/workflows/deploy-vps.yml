@@ -1,12 +1,11 @@
 name: Deploy VPS
 
+# Deliberately no push trigger: merging this workflow cannot convert a live checkout.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -15,49 +14,68 @@ concurrency:
 
 jobs:
   deploy:
-    name: Deploy main to VPS
+    name: Deploy validated main to VPS
     if: github.ref == 'refs/heads/main'
+    environment: production
     runs-on: ubuntu-latest
-
+    timeout-minutes: 30
     steps:
-      - name: Configure SSH
+      - name: Require current main and successful push validation
+        id: gate
         env:
-          VPS_HOST: ${{ secrets.VPS_HOST }}
-          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          ENABLED: ${{ vars.MICM_VPS_RELEASES_ENABLED }}
         run: |
           set -euo pipefail
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/micm_vps_key
-          chmod 600 ~/.ssh/micm_vps_key
-          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+          [[ "$ENABLED" == true ]] || exit 1
+          repo="repos/$GITHUB_REPOSITORY"
+          main=$(gh api "$repo/git/ref/heads/main" --jq .object.sha)
+          [[ "$main" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          if [[ "$main" != "$GITHUB_SHA" ]]; then
+            echo "Skipping superseded dispatch: $GITHUB_SHA"
+            exit 0
+          fi
+          run=$(gh api "$repo/actions/workflows/ci.yml/runs?event=push&branch=main&head_sha=$main&per_page=1" |
+            jq -er --arg sha "$main" '.workflow_runs[0] | select(
+              .head_sha == $sha and .head_branch == "main" and .event == "push" and
+              .status == "completed" and .conclusion == "success") | .id')
+          [[ "$run" =~ ^[0-9]+$ ]] || exit 1
+          gh api "$repo/actions/runs/$run/jobs?filter=latest" |
+            jq -e --arg sha "$main" 'any(.jobs[]; .name == "Validate" and
+              .head_sha == $sha and .conclusion == "success")' >/dev/null
+          echo "Validated main $main (CI run $run)"
+          echo "validated=true" >> "$GITHUB_OUTPUT"
 
-      - name: Deploy application
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.validated == 'true'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Promote under host lock
+        if: steps.gate.outputs.validated == 'true'
         env:
           VPS_APP_PATH: ${{ secrets.VPS_APP_PATH }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST_KEY: ${{ secrets.VPS_HOST_KEY }}
+          PUBLIC_ORIGIN: ${{ vars.MICM_PUBLIC_ORIGIN }}
         run: |
           set -euo pipefail
-          ssh -i ~/.ssh/micm_vps_key -o IdentitiesOnly=yes "$VPS_USER@$VPS_HOST" "VPS_APP_PATH=\"$VPS_APP_PATH\" bash -s" <<'EOF'
-          set -euo pipefail
-          cd "$VPS_APP_PATH"
-          git pull origin main
-          pnpm install --frozen-lockfile
-          set -a
-          source .env.production
-          set +a
-          pnpm --filter @workspace/db run migrate
-          pnpm run build
-          PORT=3000 pm2 restart micm-api --update-env
-          pm2 restart micm-web --update-env
-          pm2 save
-          for i in {1..30}; do
-            if curl -fs http://localhost:3000/api/healthz > /dev/null; then
-              echo "Health check passed"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Health check failed"
-          exit 1
-          EOF
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
+          [[ "$VPS_APP_PATH" =~ ^/[a-zA-Z0-9_./-]+$ ]] || exit 1
+          [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || exit 1
+          [[ "$VPS_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || exit 1
+          [[ "$PUBLIC_ORIGIN" =~ ^https://[a-z0-9.-]+$ ]] || exit 1
+          [[ "$VPS_HOST_KEY" =~ ^ssh-ed25519\ [A-Za-z0-9+/]+=*$ ]] || exit 1
+          [[ -n "$VPS_SSH_KEY" ]] || exit 1
+          umask 077
+          printf '%s\n' "$VPS_SSH_KEY" > "$RUNNER_TEMP/key"
+          printf '%s %s\n' "$VPS_HOST" "$VPS_HOST_KEY" > "$RUNNER_TEMP/pinned"
+          ssh -F /dev/null -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+            -o UserKnownHostsFile="$RUNNER_TEMP/pinned" -o ConnectTimeout=10 \
+            "$VPS_USER@$VPS_HOST" \
+            "cd '$VPS_APP_PATH' && flock -n .release.lock node --input-type=module - '$GITHUB_SHA' '$PUBLIC_ORIGIN'" \
+            < scripts/deploy-vps.mjs
