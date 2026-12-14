@@ -449,7 +449,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/AssessmentCycle"
+                $ref: "#/components/schemas/AssessmentDetail"
     patch:
       operationId: updateAssessment
       tags: [assessments]
@@ -1567,6 +1567,18 @@ components:
         - token
 
     # ─── Assessment Cycle ────────────────────────────────────────────────────────
+
+    AssessmentDetail:
+      allOf:
+        - $ref: "#/components/schemas/AssessmentCycle"
+        - type: object
+          properties:
+            hasHiddenRespondents:
+              type: boolean
+              description: Only for company admins on active assessments. True if any assigned respondents are not visible to the caller.
+            hiddenRespondentsReady:
+              type: boolean
+              description: Only when hasHiddenRespondents is true. True if every hidden respondent has scored every included question.
 
     AssessmentCycle:
       type: object

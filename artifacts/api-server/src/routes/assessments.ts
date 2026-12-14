@@ -59,13 +59,43 @@ async function buildAssessmentCycle(cycle: AssessmentCycle, actor: User, store: 
   };
 }
 
+// Both the review hint and the locked completion check use snapshot answer
+// presence, not score values or the assignment's completion timestamp.
+async function scoredQuestionsByUser(store: QuestionDatabase, assessmentId: number, userIds: number[]) {
+  const answers = await store.select({
+    userId: scoresTable.userId, questionId: scoresTable.assessmentQuestionId,
+  }).from(scoresTable).where(and(eq(scoresTable.assessmentId, assessmentId), inArray(scoresTable.userId, userIds)));
+  const byUser = new Map<number, Set<number>>();
+  for (const { userId, questionId } of answers) {
+    if (questionId == null) continue;
+    const answered = byUser.get(userId) ?? new Set<number>();
+    answered.add(questionId);
+    byUser.set(userId, answered);
+  }
+  return byUser;
+}
+
+async function hiddenReadiness(assessmentId: number, visibleIds: number[]) {
+  const visible = new Set(visibleIds);
+  const assigned = await db.select({ userId: assessmentAssigneesTable.userId }).from(assessmentAssigneesTable)
+    .where(eq(assessmentAssigneesTable.assessmentId, assessmentId));
+  const hiddenIds = assigned.map(a => a.userId).filter(id => !visible.has(id));
+  if (!hiddenIds.length) return { hasHiddenRespondents: false };
+
+  const required = (await loadAssessmentQuestions(db, assessmentId)).filter(q => q.isIncluded);
+  const answered = await scoredQuestionsByUser(db, assessmentId, hiddenIds);
+  return {
+    hasHiddenRespondents: true,
+    hiddenRespondentsReady: required.length > 0 && hiddenIds.every(id => required.every(q => answered.get(id)?.has(q.id))),
+  };
+}
+
 async function getMissingScoreSections(cycle: AssessmentCycle, actor: User, store: QuestionDatabase): Promise<MissingScoreSection[]> {
   const assessmentId = cycle.id;
   const assignees = await store.select().from(assessmentAssigneesTable).where(eq(assessmentAssigneesTable.assessmentId, assessmentId));
   const allCriteria = (await loadAssessmentQuestions(store, assessmentId)).filter(q => q.isIncluded);
   const allDomains = questionTree(allCriteria);
   const allCategories = allDomains.flatMap(d => d.categories);
-  const allScores = await store.select().from(scoresTable).where(eq(scoresTable.assessmentId, assessmentId));
 
   if (assignees.length === 0) {
     return [{
@@ -93,13 +123,10 @@ async function getMissingScoreSections(cycle: AssessmentCycle, actor: User, stor
   }
 
   const missingSections: MissingScoreSection[] = [];
+  const answered = await scoredQuestionsByUser(store, assessmentId, assignees.map(a => a.userId));
   for (const assignee of assignees) {
     const user = userById.get(assignee.userId);
-    const scoredCriteria = new Set(
-      allScores
-        .filter((score: any) => score.userId === assignee.userId)
-        .map((score: any) => score.assessmentQuestionId),
-    );
+    const scoredCriteria = answered.get(assignee.userId) ?? new Set<number>();
 
     for (const category of allCategories) {
       const categoryCriteria = criteriaByCategoryId.get(category.id) ?? [];
@@ -194,7 +221,11 @@ router.get("/assessments/:id", requireAuth, async (req: any, res): Promise<void>
       .where(and(eq(assessmentCyclesTable.id, cycle.id), cycleScope(currentUser)));
     if (!assigned) { res.status(404).json({ error: "Assessment not found" }); return; }
   }
-  res.json(GetAssessmentResponse.parse(await buildAssessmentCycle(cycle, currentUser)));
+  const detail = await buildAssessmentCycle(cycle, currentUser);
+  const readiness = currentUser.role === "company_admin" && cycle.status === "active"
+    ? await hiddenReadiness(cycle.id, detail.assignedUserIds)
+    : {};
+  res.json(GetAssessmentResponse.parse({ ...detail, ...readiness }));
 });
 
 // PATCH /assessments/:id

@@ -9,6 +9,7 @@ const smokeState = vi.hoisted(() => ({
   assessmentId: "101",
   inactiveRespondent: false,
   outsideRespondent: false,
+  readiness: undefined as { assignedUserIds: number[]; hasHiddenRespondents: boolean; hiddenRespondentsReady?: boolean } | undefined,
   currentUser: {
     isLoaded: true,
     isSignedIn: true,
@@ -385,9 +386,11 @@ vi.mock("@workspace/api-client-react", () => {
     useCreateAssessmentRevision: () => result(undefined),
     useCreateCompany: () => result(undefined),
     useCreateCriterionNote: () => result(undefined),
-    useGetAssessment: (id: number) => result(smokeState.outsideRespondent
-      ? { ...assessments[0], assignedUserIds: [1, 3] }
-      : assessments.find(a => a.id === id)),
+    useGetAssessment: (id: number) => {
+      if (smokeState.readiness) return result({ ...assessments[0], ...smokeState.readiness });
+      if (smokeState.outsideRespondent) return result({ ...assessments[0], assignedUserIds: [1, 3] });
+      return result(assessments.find(a => a.id === id));
+    },
     useGetAssessmentQuestions: () => result({ assessmentId: 101, companyId: 1, version: 1, signature: "fixture", customised: false, canEdit: false, includedCount: 1, questions: domains.flatMap(d => d.categories.flatMap(c => c.criteria.map(q => ({ ...q, assessmentId: 101, sourceCriterionId: q.id, domainId: d.id, domainName: d.name, domainOrder: d.orderIndex, categoryName: c.name, categoryOrder: c.orderIndex, isIncluded: true })))) }),
     useGetStandardAssessmentQuestions: () => result({ version: "a".repeat(64), includedCount: 1, questions: domains.flatMap(d => d.categories.flatMap(c => c.criteria.map(q => ({ ...q, categoryId: c.id, isIncluded: true })))) }),
     useSaveStandardAssessmentQuestions: () => result(undefined),
@@ -525,6 +528,7 @@ describe("frontend smoke coverage", () => {
     smokeState.assessmentId = "101";
     smokeState.inactiveRespondent = false;
     smokeState.outsideRespondent = false;
+    smokeState.readiness = undefined;
     setRole("company_admin");
   });
 
@@ -840,6 +844,30 @@ describe("frontend smoke coverage", () => {
     expect(companyArchiveConfirmationMatches("Acme Precision", "Acme Precision")).toBe(true);
     expect(companyArchiveConfirmationMatches("Acme Precision", "Beta Fabrication")).toBe(false);
     expect(companyArchiveConfirmationMatches("Acme Precision", " Acme Precision ")).toBe(true);
+  });
+
+  it("allows completion when only anonymous respondents are assigned and ready", () => {
+    smokeState.readiness = { assignedUserIds: [], hasHiddenRespondents: true, hiddenRespondentsReady: true };
+    const page = render(React.createElement(AssessmentDetailPage));
+    expect(page).toContain("Mark Completed");
+    expect(page).not.toMatch(/disabled=""[^>]*>Mark Completed|No assigned users|No users assigned yet|Incomplete sections/);
+  });
+
+  it("blocks completion with anonymous guidance when hidden answers are missing", () => {
+    smokeState.readiness = { assignedUserIds: [], hasHiddenRespondents: true, hiddenRespondentsReady: false };
+    const page = render(React.createElement(AssessmentDetailPage));
+    expect(page).toMatch(/disabled=""[^>]*>Mark Completed/);
+    expect(page).toContain("Ask a Super Admin");
+    expect(page).not.toMatch(/No assigned users|No users assigned yet/);
+  });
+
+  it("still requires a respondent and all visible answers", () => {
+    smokeState.readiness = { assignedUserIds: [], hasHiddenRespondents: false };
+    const empty = render(React.createElement(AssessmentDetailPage));
+    expect(empty).toContain("No assigned users");
+    expect(empty).toMatch(/disabled=""[^>]*>Mark Completed/);
+    smokeState.readiness = { assignedUserIds: [3], hasHiddenRespondents: true, hiddenRespondentsReady: true };
+    expect(render(React.createElement(AssessmentDetailPage))).toMatch(/disabled=""[^>]*>Mark Completed/);
   });
 
   it("blocks incomplete inactive respondents and reserves revisions for Super Admins", () => {

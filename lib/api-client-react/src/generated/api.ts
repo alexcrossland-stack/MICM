@@ -21,6 +21,7 @@ import type {
   Action,
   ActionsSummary,
   AssessmentCycle,
+  AssessmentDetail,
   AssessmentQuestionSet,
   AssessmentResults,
   AssignAssessmentBody,
@@ -1775,8 +1776,8 @@ export const getGetAssessmentUrl = (id: number) => {
 export const getAssessment = async (
   id: number,
   options?: RequestInit,
-): Promise<AssessmentCycle> => {
-  return customFetch<AssessmentCycle>(getGetAssessmentUrl(id), {
+): Promise<AssessmentDetail> => {
+  return customFetch<AssessmentDetail>(getGetAssessmentUrl(id), {
     ...options,
     method: "GET",
   });
