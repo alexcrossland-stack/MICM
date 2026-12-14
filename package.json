@@ -8,6 +8,7 @@
     "build": "pnpm run typecheck && pnpm -r --if-present run build",
     "test": "LOG_LEVEL=silent vitest run",
     "test:pilot": "MICM_PILOT_LOCAL=0 playwright test",
+    "test:pilot:types": "tsc --noEmit --target es2022 --module esnext --moduleResolution bundler --skipLibCheck --types node tests/e2e/pilot.spec.ts tests/e2e/local.spec.ts playwright.config.ts",
     "test:pilot:local": "PORT=3001 BASE_PATH=/ pnpm --filter @workspace/micm-platform exec vite build --config ../../tests/e2e/local.vite.mts && MICM_PILOT_LOCAL=1 playwright test",
     "test:frontend-smoke": "LOG_LEVEL=silent vitest run artifacts/micm-platform/src/frontendSmoke.test.ts",
     "typecheck:libs": "tsc --build",

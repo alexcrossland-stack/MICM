@@ -6,6 +6,7 @@ From the workspace root after a frozen install, use Node 24 and the pinned pnpm:
 
 ```sh
 pnpm exec playwright install chromium webkit
+pnpm run test:pilot:types
 pnpm test tests/e2e/staging.test.ts
 pnpm run test:pilot:local
 pnpm run test:pilot --list

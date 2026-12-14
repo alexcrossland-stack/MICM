@@ -4,14 +4,15 @@ import { generateCompanyReportExport } from "../../artifacts/api-server/src/lib/
 
 function report(format: "csv" | "pdf" | "xlsx") {
   const domain = { domainId: 1, domainName: "Strategy", score: 2, band: "Weak" };
+  const coverSummary = {
+    companyId: 1, companyName: "synthetic", latestAssessmentName: "cycle-1234abcd",
+    latestAssessmentId: 7, completionLabel: "2026-01-02T00:00:00.000Z",
+    latestOverallScore: 2, completedAssessments: 1, totalAssessments: 1,
+    sector: null, openActions: 0, evidenceNotes: 1,
+  };
   return generateCompanyReportExport({
     template: "board_ready", templateLabel: "Board-ready report", audience: "company_admin",
-    coverSummary: {
-      companyId: 1, companyName: "synthetic", latestAssessmentName: "cycle-1234abcd",
-      latestAssessmentId: 7, completionLabel: "2026-01-02T00:00:00.000Z",
-      latestOverallScore: 2, completedAssessments: 1, totalAssessments: 1,
-      sector: null, openActions: 0, evidenceNotes: 1,
-    },
+    coverSummary,
     companyInfo: { currentStatusDescription: null, currentChallenges: [], stakeholderEngagement: [], challengeCount: 0 },
     questionSet: null,
     executiveSummary: { headline: "Fixture", bullets: [] },
