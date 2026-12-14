@@ -109,10 +109,18 @@ Reconcile pending invitations and verify both artifacts again before reopening.
    the delivery outcome, never message contents or identifiers.
 4. Only a Super Admin may change a role or company in **Users > Edit User**.
    Confirm the destination and obtain an approved handover first. Finish or
-   reassign open actions and resolve outstanding assessment assignments through
-   the approved assessment process. Preserve previous answers and history.
-   Verify the membership and audit events after saving. Keep another active
-   global administrator before demotion; self-deactivation is blocked.
+   reassign open actions. A draft or active assessment assignment blocks a move
+   even after the participant submits. Closing a cycle does not remove the block
+   if the member has ever scored or authored an assessment note.
+5. A **409** for assessment work applies to company transfers and changes to or
+   from global access. Retain the original account, assignments, scores and notes
+   so past results stay intact. Do not delete contributions or relink the Clerk
+   identity. Request a separate, approved membership with a distinct verified
+   identity for new access. Review whether the original account should remain
+   active. A role change within the same company does not require a transfer.
+6. For an eligible move, verify the membership and audit events after saving.
+   Keep another active global administrator before demotion; self-deactivation
+   is blocked.
 
 If rollback is required, pause membership changes, block the retired
 `POST /api/users/{id}/password-reset` route and retain the invitation safeguards.

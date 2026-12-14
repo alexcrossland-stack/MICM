@@ -259,7 +259,9 @@ The API server proxies Clerk's CDN at `/api/__clerk` so that production deployme
 
 **Tenant isolation** is enforced at the API layer — Company Admins and Company Users can only access records where `company_id` matches their own. Super Admins can query any company.
 
-Use **Users** for audited membership changes. Only Super Admins can change roles or transfer members. Super Admins have no company; company roles require an active company. Resolve outstanding assessments and actions before moving accounts. Company Admins can edit names and manage active status within their company. No one can deactivate themselves or remove the final active Super Admin. See [pilot support and handover](docs/PILOT_ONBOARDING.md#existing-accounts-and-handover).
+Use **Users** for audited membership changes. Only Super Admins can change roles or transfer members. Super Admins have no company; company roles require an active company. Company Admins can edit names and manage active status within their company. No one can deactivate themselves or remove the final active Super Admin.
+
+Company changes, including moves to or from global access, are blocked by open actions, draft or active assessment assignments (even after submission), any scores or authored assessment notes. Retain the original account and its history and use a separate membership for new access. See [pilot support and handover](docs/PILOT_ONBOARDING.md#existing-accounts-and-handover).
 
 For archive compatibility, `PATCH /api/users/{id}` takes a transaction-scoped advisory lock, previews the memberships, then locks the actor, source and destination **companies** in ascending ID order before locking **users** in ascending ID order. It rejects inactive companies and changed memberships before writing the update and audit events together.
 

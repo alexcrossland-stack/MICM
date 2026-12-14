@@ -123,6 +123,11 @@ function buildCompanyReportCsv(composition: ReportComposition) {
     ]);
   }
 
+  const { openActions } = composition.coverSummary;
+  rows.push([
+    composition.template, "action_summary", String(composition.coverSummary.companyId), composition.coverSummary.companyName,
+    "", "Open actions", "", "", "", "", `${openActions} open action${openActions === 1 ? "" : "s"} across the company`, "",
+  ]);
   if (composition.includedSections.includes("action_roadmap")) {
     for (const action of composition.actionRoadmap.priorityActions) {
       rows.push([
@@ -230,7 +235,7 @@ function buildCompanyReportWorkbook(composition: ReportComposition) {
       ],
     },
   ];
-  if (composition.actionRoadmap.totalActions > 0) {
+  if (composition.actionRoadmap.priorityActions.length > 0) {
     sheets.push({
       name: "Actions",
       rows: [
@@ -469,12 +474,15 @@ function buildPdfDomainFindingsPage(composition: ReportComposition): PdfCommand[
 
 function buildPdfActionAndEvidencePage(composition: ReportComposition): PdfCommand[] {
   const commands = pageScaffold("Action roadmap", composition);
-  commands.push(text(`${composition.actionRoadmap.totalActions} total actions`, PDF_MARGIN_X, 656, 12, "bold", PDF_TEXT));
+  commands.push(text(`Company-wide: ${composition.actionRoadmap.totalActions} total actions`, PDF_MARGIN_X, 656, 12, "bold", PDF_TEXT));
   commands.push(text(statusSummary(composition.actionRoadmap.byStatus), PDF_MARGIN_X, 636, 10, "regular", PDF_MUTED));
 
   let y = 596;
   if (composition.actionRoadmap.priorityActions.length === 0) {
-    commands.push(text("No open priority actions are currently listed.", PDF_MARGIN_X, y, 10, "regular", PDF_MUTED));
+    const message = composition.coverSummary.openActions
+      ? "All open actions are linked to other assessments."
+      : "No open actions.";
+    commands.push(text(message, PDF_MARGIN_X, y, 10, "regular", PDF_MUTED));
     y -= 34;
   } else {
     for (const action of composition.actionRoadmap.priorityActions.slice(0, 6)) {
@@ -657,7 +665,7 @@ function scoreColor(score: number | null) {
 function statusSummary(byStatus: Record<string, number>) {
   const entries = Object.entries(byStatus);
   if (entries.length === 0) return "No actions are currently recorded.";
-  return entries.map(([status, count]) => `${status}: ${count}`).join(" | ");
+  return entries.map(([status, count]) => `${status.replaceAll("_", " ")}: ${count}`).join(" | ");
 }
 
 function escapeCsvCell(value: string) {

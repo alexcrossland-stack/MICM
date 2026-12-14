@@ -17,6 +17,7 @@ import {
 } from "../lib/reportExports";
 import {
   composeCompanyReport,
+  companyActionTotals,
   type ReportAudience,
   type ReportTemplate,
 } from "../lib/reportComposition";
@@ -102,7 +103,7 @@ async function buildCompanyReport(companyId: number, actor: User) {
     questionSet,
   };
 
-  return GetCompanyReportResponse.parse({
+  const report = GetCompanyReportResponse.parse({
     ...selection.summary,
     company: formatCompany(company),
     assessmentCycles: cyclesFormatted,
@@ -111,6 +112,8 @@ async function buildCompanyReport(companyId: number, actor: User) {
     actions: actionsFormatted,
     criterionNotes: notesFormatted,
   });
+  // Only totals span all cycles. Never include earlier action details in the latest report.
+  return { report, totals: companyActionTotals(companyActions) };
 }
 
 // GET /reports/company/:id
@@ -124,10 +127,10 @@ router.get("/reports/company/:id", requireAuth, async (req: any, res): Promise<v
     return;
   }
 
-  const report = await buildCompanyReport(params.data.id, currentUser);
-  if (!report) { res.status(404).json({ error: "Company not found" }); return; }
+  const result = await buildCompanyReport(params.data.id, currentUser);
+  if (!result) { res.status(404).json({ error: "Company not found" }); return; }
 
-  res.json(report);
+  res.json(result.report);
 });
 
 // GET /reports/company/:id/export
@@ -148,11 +151,11 @@ router.get("/reports/company/:id/export", requireAuth, async (req: any, res): Pr
     return;
   }
 
-  const report = await buildCompanyReport(params.data.id, currentUser);
-  if (!report) { res.status(404).json({ error: "Company not found" }); return; }
+  const result = await buildCompanyReport(params.data.id, currentUser);
+  if (!result) { res.status(404).json({ error: "Company not found" }); return; }
 
   const audience: ReportAudience = currentUser.role === "super_admin" ? "super_admin" : "company_admin";
-  const composition = composeCompanyReport(report, query.data.template as ReportTemplate, audience);
+  const composition = composeCompanyReport(result.report, query.data.template as ReportTemplate, audience, result.totals);
   const exportResult = generateCompanyReportExport(
     composition,
     query.data.format as CompanyReportExportFormat,

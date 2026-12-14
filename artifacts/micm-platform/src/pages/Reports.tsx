@@ -6,6 +6,7 @@ import { useSelectedCompany } from "@/hooks/useSelectedCompany";
 import {
   useListCompanies,
   useGetCompanyReport,
+  useGetActionsSummary,
   useGetCrossCompanyRadar,
   useGetSuperAdminReport,
   GetCompanyReportExportFormat,
@@ -101,6 +102,10 @@ export default function ReportsPage() {
 
   const completedAssessments = (assessments ?? []).filter((a) => a.status === "completed");
   const canExportReports = isSuperAdmin || isCompanyAdmin;
+  const { data: actionSummary } = useGetActionsSummary(
+    { companyId: targetCompanyId ?? 0 },
+    { query: { enabled: canExportReports && !!targetCompanyId } as any },
+  );
   const recentReportNotes = [...(report?.criterionNotes ?? [])]
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
     .slice(0, 5);
@@ -517,22 +522,21 @@ export default function ReportsPage() {
           )}
 
           {/* Actions overview */}
-          {report.actions && report.actions.length > 0 && (
+          {actionSummary && actionSummary.total > 0 && (
             <Card className="border-card-border">
               <CardHeader className="pb-2">
                 <CardTitle className="text-base">Actions Overview</CardTitle>
               </CardHeader>
               <CardContent>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {["not_started", "in_progress", "completed", "on_hold"].map((s) => {
-                    const cnt = report.actions.filter((a: any) => a.status === s).length;
-                    const label =
-                      s === "not_started" ? "Not Started"
-                      : s === "in_progress" ? "In Progress"
-                      : s === "completed" ? "Completed"
-                      : "On Hold";
+                  {Object.entries({
+                    "Not Started": actionSummary.notStarted,
+                    "In Progress": actionSummary.inProgress,
+                    "Completed": actionSummary.completed,
+                    "On Hold": actionSummary.onHold,
+                  }).map(([label, cnt]) => {
                     return (
-                      <div key={s} className="text-center p-3 rounded-xl bg-muted/50">
+                      <div key={label} className="text-center p-3 rounded-xl bg-muted/50">
                         <p className="text-2xl font-bold">{cnt}</p>
                         <p className="text-xs text-muted-foreground mt-0.5">{label}</p>
                       </div>

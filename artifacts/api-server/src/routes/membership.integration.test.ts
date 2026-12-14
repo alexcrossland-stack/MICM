@@ -29,7 +29,11 @@ describe.skipIf(!url)("membership transactions (disposable PostgreSQL)", () => {
       const sql = readFileSync(new URL(file, dir), "utf8");
       await pool.query(sql.replaceAll('"public".', `"${schema}".`));
     }
-    await pool.query("INSERT INTO companies(name) VALUES ('Alpha'), ('Beta')");
+    await pool.query(`
+      INSERT INTO companies(name) VALUES ('Alpha'), ('Beta');
+      INSERT INTO domains(id,name) VALUES (1,'Strategy');
+      INSERT INTO categories(id,domain_id,name) VALUES (1,1,'Planning');
+    `);
     app = (await import("../app")).default;
   });
 
@@ -45,6 +49,12 @@ describe.skipIf(!url)("membership transactions (disposable PostgreSQL)", () => {
   beforeEach(async () => {
     await pool.query(`
       DELETE FROM audit_logs;
+      DELETE FROM criterion_notes;
+      DELETE FROM scores;
+      DELETE FROM assessment_assignees;
+      DELETE FROM actions;
+      DELETE FROM assessment_questions;
+      DELETE FROM assessment_cycles;
       DELETE FROM users;
       UPDATE companies SET is_active = true;
       INSERT INTO users(id, clerk_user_id, email, role, company_id, is_active) VALUES
@@ -150,10 +160,43 @@ describe.skipIf(!url)("membership transactions (disposable PostgreSQL)", () => {
     await pool.query("INSERT INTO assessment_assignees(assessment_id,user_id) SELECT id,4 FROM assessment_cycles");
     await patch("one", 4, { companyId: 2 }).expect(409);
     await pool.query("UPDATE assessment_assignees SET completed_at=now()");
+    await patch("one", 4, { companyId: 2 }).expect(409);
+    await pool.query("UPDATE assessment_cycles SET status='active'");
+    const submitted = await patch("one", 4, { companyId: 2 }).expect(409);
+    expect(submitted.body.error).toMatch(/retain.*history.*separate membership/i);
+    await pool.query("UPDATE assessment_cycles SET status='completed', completed_at=now()");
     await patch("one", 4, { companyId: 2 }).expect(200);
     expect((await pool.query("SELECT user_id FROM assessment_assignees")).rows).toEqual([{ user_id: 4 }]);
     expect((await pool.query("SELECT assigned_user_id,company_id FROM actions")).rows)
       .toEqual([{ assigned_user_id: 4, company_id: 1 }]);
+  });
+
+  it.each([
+    { userId: 4, history: "score" },
+    { userId: 4, history: "note" },
+    { userId: 2, history: "score" },
+    { userId: 2, history: "note" },
+  ])("retains a completed $history for user $userId without relying on an assignment", async ({ userId, history }) => {
+    await pool.query(`
+      INSERT INTO assessment_cycles(id,company_id,name,status,completed_at) VALUES (10,1,'Closed','completed',now());
+      INSERT INTO assessment_questions(id,assessment_id,category_id,domain_id,domain_name,domain_order,category_name,category_order,name)
+        VALUES (20,10,1,1,'Strategy',1,'Planning',1,'Review');
+    `);
+    if (history === "score") {
+      await pool.query("INSERT INTO scores(assessment_id,user_id,assessment_question_id,score) VALUES (10,$1,20,0)", [userId]);
+    } else {
+      await pool.query("INSERT INTO criterion_notes(company_id,assessment_id,assessment_question_id,author_user_id,note) VALUES (1,10,20,$1,'Evidence')", [userId]);
+    }
+    const readMember = async () => (await pool.query("SELECT * FROM users WHERE id=$1", [userId])).rows;
+    const before = await readMember();
+    const response = await patch("one", userId, { role: "company_admin", companyId: 2 }).expect(409);
+    expect(response.body.error).toMatch(/retain.*history.*separate membership/i);
+    expect(await readMember()).toEqual(before);
+    expect((await pool.query("SELECT id FROM audit_logs")).rows).toEqual([]);
+    expect((await pool.query(history === "score"
+      ? "SELECT user_id FROM scores WHERE assessment_id=10 AND score=0"
+      : "SELECT author_user_id AS user_id FROM criterion_notes WHERE assessment_id=10 AND note='Evidence'")).rows)
+      .toEqual([{ user_id: userId }]);
   });
 
   it("does not deactivate a promoted global admin from a stale cleanup list", async () => {

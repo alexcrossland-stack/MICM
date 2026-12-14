@@ -2,7 +2,7 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import app from "../app";
 import { sanitizeAuditMetadata } from "../lib/audit";
-import { composeCompanyReport } from "../lib/reportComposition";
+import { companyActionTotals, composeCompanyReport } from "../lib/reportComposition";
 
 type Row = Record<string, any>;
 type TableRef = { __name: string; [key: string]: any };
@@ -961,6 +961,23 @@ beforeEach(() => {
 describe("company archive", () => {
   beforeEach(() => mock.reset());
 
+  it("preserves COMPANY_ARCHIVED when a tenant score save queues behind archive", async () => {
+    signInAs("clerk-user-a");
+    const transaction = mock.db.transaction;
+    const queued = vi.spyOn(mock.db, "transaction").mockImplementationOnce(callback => {
+      // Authentication saw an active company, but archive committed before the save.
+      mock.state.rows.companies[0].isActive = false;
+      return transaction(callback);
+    });
+    try {
+      const response = await request(app).post("/api/scores")
+        .send({ assessmentId: 102, scores: [{ criterionId: 1, score: 2 }] }).expect(409);
+      expect(response.body.code).toBe("COMPANY_ARCHIVED");
+    } finally {
+      queued.mockRestore();
+    }
+  });
+
   it("denies tenant data without membership or an active destination", async () => {
     signInAs("unmapped");
     await request(app).get("/api/domains").expect(403);
@@ -1315,8 +1332,9 @@ describe("tenant isolation and role permissions", () => {
     expect(blocked.status).toBe(409);
     expect(mock.state.rows.users.find(u => u.id === 3)).toMatchObject({ companyId: 1, role: "company_user" });
 
+    mock.state.rows.users.push({ ...mock.state.rows.users[1], id: 6, clerkUserId: "new-admin", email: "new@example.test" });
     const reassignment = await request(app)
-      .patch("/api/users/2")
+      .patch("/api/users/6")
       .send({ role: "company_admin", companyId: 2 });
     expect(reassignment.status).toBe(200);
     expect(reassignment.body.role).toBe("company_admin");
@@ -1402,12 +1420,36 @@ describe("tenant isolation and role permissions", () => {
     expect(mock.state.rows.users[1]).toMatchObject({ role: "company_admin", companyId: 1 });
   });
 
-  it("only permits transfer after outstanding assignments are resolved and preserves history", async () => {
+  it("blocks moving or promoting an author even without assignments or scores", async () => {
+    signInAs("clerk-super");
+    for (const change of [{ companyId: 2 }, { companyId: null, role: "super_admin" }]) {
+      const response = await request(app).patch("/api/users/2").send(change).expect(409);
+      expect(response.body.error).toMatch(/retain.*history.*separate membership/i);
+    }
+    expect(mock.state.rows.users[1]).toMatchObject({ companyId: 1, role: "company_admin" });
+    expect(mock.state.rows.auditLogs).toHaveLength(0);
+  });
+
+  it("blocks historical scores without an open assignment but allows same-company role edits", async () => {
+    signInAs("clerk-super");
+    mock.state.rows.actions[0].status = "completed";
+    mock.state.rows.assessmentAssignees = mock.state.rows.assessmentAssignees.filter(row => row.assessmentId !== 102);
+    const response = await request(app).patch("/api/users/3").send({ companyId: 2 }).expect(409);
+    expect(response.body.error).toMatch(/retain.*history.*separate membership/i);
+    await request(app).patch("/api/users/3").send({ companyId: 1, role: "company_admin" }).expect(200);
+    expect(mock.state.rows.users[2]).toMatchObject({ companyId: 1, role: "company_admin" });
+  });
+
+  it("blocks a submitted assignment until the cycle closes, then checks open actions", async () => {
     signInAs("clerk-super");
     const move = () => request(app).patch("/api/users/3").send({ companyId: 2 });
+    mock.state.rows.scores = mock.state.rows.scores.filter(row => row.userId !== 3);
     mock.state.rows.actions[0].status = "completed";
     await move().expect(409);
     mock.state.rows.assessmentAssignees[0].completedAt = new Date();
+    const response = await move().expect(409);
+    expect(response.body.error).toMatch(/retain.*history.*separate membership/i);
+    mock.state.rows.assessmentCycles.find(row => row.id === 102)!.status = "completed";
     mock.state.rows.actions[0].status = "on_hold";
     await move().expect(409);
     mock.state.rows.actions[0].status = "completed";
@@ -1558,6 +1600,18 @@ describe("assigned work scope", () => {
   });
 
   const read = async (path: string) => (await request(app).get("/api/" + path).expect(200)).body;
+
+  it("preserves the global contribution without admitting foreign scores after a refused transfer", async () => {
+    const { users } = mock.state.rows;
+    users.push({ ...users[0], id: 20, clerkUserId: "second-super", email: "second-super@example.test" });
+    signInAs("second-super");
+    const before = await read("assessments/103/results");
+    expect(before.aggregateScores.map((s: Row) => s.score)).toEqual([2, 2.5]);
+    const response = await request(app).patch("/api/users/1").send({ role: "company_admin", companyId: 2 }).expect(409);
+    expect(response.body.error).toMatch(/retain.*history.*separate membership/i);
+    expect(await read("assessments/103/results")).toEqual(before);
+    expect(await read("scores?assessmentId=103&userId=5")).toEqual([]);
+  });
 
   it.each([1, 2])("keeps lists, progress, summaries and totals consistent for company %i", async companyId => {
     signInAs(companyId === 1 ? "clerk-user-a" : "clerk-user-b");
@@ -2039,7 +2093,7 @@ describe("criterion evidence notes", () => {
     expect(reportResponse.status).toBe(200);
     expect(reportResponse.body.criterionNotes).toHaveLength(1);
 
-    const composition = composeCompanyReport(reportResponse.body, "operational_detail", "company_admin");
+    const composition = composeCompanyReport(reportResponse.body, "operational_detail", "company_admin", companyActionTotals(reportResponse.body.actions));
     expect(composition.coverSummary.evidenceNotes).toBe(1);
     expect(composition.executiveSummary.bullets).toContain("1 criterion evidence note is available for review context.");
   });
@@ -2141,6 +2195,12 @@ describe("dashboard, report, and analytics smoke coverage", () => {
   it.each(["board_ready", "executive_summary", "operational_detail"])("renders the selected result in every %s export", async template => {
     seedReportingCycles();
     signInAs("clerk-admin-a");
+    // Only a previous cycle has outstanding work. Another tenant also has an open action.
+    for (const action of mock.state.rows.actions.filter(a => a.companyId === 1)) {
+      action.status = action.assessmentId === 101 ? "on_hold" : "completed";
+    }
+    const report = (await request(app).get("/api/reports/company/1").expect(200)).body;
+    expect(report.actions).toMatchObject([{ assessmentId: 103, status: "completed" }]);
     for (const format of ["csv", "pdf", "xlsx"]) {
       const response = await request(app).get("/api/reports/company/1/export").query({ template, format })
         .buffer(true).parse((res, callback) => {
@@ -2153,6 +2213,14 @@ describe("dashboard, report, and analytics smoke coverage", () => {
       expect(output).toContain(completion);
       expect(output).toContain("0-4");
       expect(output).not.toMatch(/Other cycle|Renamed history|Historical wording|Super Admin benchmarking context/);
+      if (format === "csv") expect(output).toContain("action_summary,1,Acme Precision,,Open actions,");
+      expect(output).toContain("1 open action");
+      if (format === "pdf" && template !== "executive_summary") {
+        expect(output).toContain("3 total actions");
+        expect(output).toContain("on hold: 1");
+        expect(output).toContain("All open actions are linked to other assessments.");
+      }
+      if (format === "xlsx") expect(output).toMatch(/Open actions<\/t>.*?<v>1<\/v>/);
       if (format === "csv") expect(output).toContain("103,A Complete," + completion + ",1,Strategy,2,Weak,2");
       if (format === "pdf") expect(output).toContain("2.00 / 4");
       if (format === "xlsx") expect(output).toMatch(/Strategy<\/t>.*?<v>2<\/v>/);
@@ -2311,7 +2379,7 @@ describe("dashboard, report, and analytics smoke coverage", () => {
     const reportResponse = await request(app).get("/api/reports/company/1");
     expect(reportResponse.status).toBe(200);
 
-    const composition = composeCompanyReport(reportResponse.body, "board_ready", "super_admin");
+    const composition = composeCompanyReport(reportResponse.body, "board_ready", "super_admin", companyActionTotals(reportResponse.body.actions));
     expect(composition.templateLabel).toBe("Board-ready report");
     expect(composition.coverSummary.companyName).toBe("Acme Precision");
     expect(composition.executiveSummary.bullets.length).toBeGreaterThan(0);
