@@ -4,6 +4,29 @@ Use this checklist to prove that MICM database backups can be restored before re
 
 ## Rehearsal Record
 
+Proposed pilot limits: 24 hours of data loss (RPO), four hours to restore
+service (RTO). Obtain owner approval or document stricter limits before
+sign-off. Measure age from the last recoverable point, not the last job start.
+Start the recovery clock when the incident is declared and stop after application
+verification. Rehearse quarterly and after material migration changes.
+
+| Recovery gate | Required evidence (restricted operator log) |
+|---|---|
+| Ownership | Primary operator, deputy, pager, incident and restore authoriser |
+| Backup | Encrypted off-host copy, independent credentials, latest UTC success, retention and expiry |
+| Monitoring | Last missed-job test and acknowledgement, observed age vs approved RPO |
+| Recovery | Start/end UTC, elapsed time vs RTO, restricted evidence ID, cleanup owner |
+| Isolation | No public ingress, outbound mail/integrations blocked, no production Clerk connection |
+
+If managed recovery is unavailable, use a dedicated restricted backup role and
+schedule the [backup job](../scripts/ops/backup-postgres.sh) at least every
+12 hours on a protected runner with a PostgreSQL service profile. Set
+`PGSERVICE` to that profile name and `BACKUP_DIR` to a restricted, encrypted
+off-host mount. Have the scheduler verify the mount identity first, enforce
+retention on storage, and alert on nonzero exit or missing new copies. Do not
+pass a URL, log file contents or store credentials here. Validate profile scope
+and version compatibility with the database owner. A local file is insufficient.
+
 | Field | Value |
 |---|---|
 | Rehearsal date | |
@@ -50,7 +73,15 @@ Evidence links or notes:
 ## Restore Steps
 
 1. Provision or select a non-production restore target.
-2. Restore the selected backup into the target database.
+2. Restore the selected backup into a **new, empty** isolated database. Verify
+   the destination independently of the source profile. For a custom dump use
+   `pg_restore --single-transaction --no-owner --no-privileges --dbname=service=micm_isolated_restore /restricted/path/backup.dump`.
+   Do not use clean, overwrite or create-database flags. Run
+   `psql -X -v ON_ERROR_STOP=1 -d service=micm_isolated_restore -f docs/sql/restore-check.sql`
+   and compare counts with the same read-only query on the source at the
+   recovery point. Account for any writes since then. Investigate drift before
+   proceeding. Check permissions separately because roles and grants are
+   environment-specific. A successful archive listing is not a restore test.
 3. Configure a non-production app instance or local environment to point at the restored database.
 4. Apply any committed migrations required by the application commit under test:
 
