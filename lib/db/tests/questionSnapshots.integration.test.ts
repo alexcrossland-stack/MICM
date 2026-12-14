@@ -285,31 +285,6 @@ describe.skipIf(!url)(
       expect(after.canEdit ? count === 0 : count === 1).toBe(true);
     });
 
-    it("records one completion timestamp and one audit event for racing requests", async () => {
-      const { body: cycle } = await request(app).post("/api/assessments")
-        .send({ companyId: 1, name: "QA TEST - completion" }).expect(201);
-      const path = `/api/assessments/${cycle.id}`;
-      const { body: set } = await request(app).get(path + "/questions").expect(200);
-      const transition = (status: string) => request(app).patch(path)
-        .send({ status, expectedQuestionsVersion: set.version });
-      await transition("active").expect(200);
-      await request(app).post("/api/scores").send({
-        assessmentId: cycle.id, questionsVersion: set.version,
-        scores: set.questions.filter((q: any) => q.isIncluded)
-          .map((q: any) => ({ assessmentQuestionId: q.id, score: 0 })),
-      }).expect(200);
-      const results = await Promise.all([transition("completed"), transition("completed")]);
-      const date = results[0].body.completedAt;
-      expect(Date.parse(date)).toBeGreaterThan(0);
-      for (const r of results) {
-        expect(r.status).toBe(200);
-        expect(r.body.completedAt).toBe(date);
-      }
-      const events = await pool.query(`SELECT * FROM audit_logs WHERE target_id=$1
-        AND event_type='assessment.status_changed' AND metadata->>'nextStatus'='completed'`, [String(cycle.id)]);
-      expect(events.rowCount).toBe(1);
-    });
-
     it("serializes activation against edits and prevents changes after activation", async () => {
       const set = await request(app).get("/api/assessments/2/questions");
       const requests = await Promise.all([
@@ -345,6 +320,31 @@ describe.skipIf(!url)(
           questions: latest.body.questions.map(input),
         })
         .expect(409);
+    });
+
+    it("records one completion timestamp and one audit event for racing requests", async () => {
+      const { body: cycle } = await request(app).post("/api/assessments")
+        .send({ companyId: 1, name: "QA TEST - completion" }).expect(201);
+      const path = `/api/assessments/${cycle.id}`;
+      const { body: set } = await request(app).get(path + "/questions").expect(200);
+      const transition = (status: string) => request(app).patch(path)
+        .send({ status, expectedQuestionsVersion: set.version });
+      await transition("active").expect(200);
+      await request(app).post("/api/scores").send({
+        assessmentId: cycle.id, questionsVersion: set.version,
+        scores: set.questions.filter((q: any) => q.isIncluded)
+          .map((q: any) => ({ assessmentQuestionId: q.id, score: 0 })),
+      }).expect(200);
+      const results = await Promise.all([transition("completed"), transition("completed")]);
+      const date = results[0].body.completedAt;
+      expect(Date.parse(date)).toBeGreaterThan(0);
+      for (const r of results) {
+        expect(r.status).toBe(200);
+        expect(r.body.completedAt).toBe(date);
+      }
+      const events = await pool.query(`SELECT * FROM audit_logs WHERE target_id=$1
+        AND event_type='assessment.status_changed' AND metadata->>'nextStatus'='completed'`, [String(cycle.id)]);
+      expect(events.rowCount).toBe(1);
     });
   },
 );
