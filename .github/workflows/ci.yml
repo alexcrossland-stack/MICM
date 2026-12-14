@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -26,6 +28,24 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate committed whitespace
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git cat-file -e "${BASE_SHA:?}^{commit}"
+          git cat-file -e "${HEAD_SHA:?}^{commit}"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git diff --check "$BASE_SHA...$HEAD_SHA"
+          else
+            git diff --check "$BASE_SHA" "$HEAD_SHA"
+          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -41,8 +61,20 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Validate whitespace
-        run: git diff --check
+      - name: Regenerate API clients and migrations
+        run: |
+          pnpm --filter @workspace/api-spec run codegen
+          pnpm --filter @workspace/db run generate
+
+      - name: Reject generated drift
+        run: |
+          printf '%s\n' 'export * from "./generated/api";' | diff -u - lib/api-zod/src/index.ts
+          changes=$(git status --porcelain=v1 --untracked-files=all)
+          if [ -n "$changes" ]; then
+            echo "Regeneration must leave a clean checkout:"
+            printf '%s\n' "$changes"
+            exit 1
+          fi
 
       - name: Run tests
         env:
@@ -51,3 +83,16 @@ jobs:
 
       - name: Run typecheck
         run: pnpm run typecheck
+
+      - name: Build API
+        run: pnpm --filter @workspace/api-server run build
+
+      - name: Build frontend
+        env:
+          PORT: "3001"
+          BASE_PATH: /
+        run: pnpm --filter @workspace/micm-platform run build
+
+      - name: Report validated revision
+        run: |
+          echo "Validated SHA: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
