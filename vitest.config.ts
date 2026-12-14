@@ -18,5 +18,8 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    // The HTTP suites bind loopback listeners and the snapshot suite resets
+    // its disposable schema. Keep concurrency explicit inside each race test.
+    fileParallelism: false,
   },
 });
