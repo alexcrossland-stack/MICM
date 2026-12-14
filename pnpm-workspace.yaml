@@ -75,6 +75,8 @@ onlyBuiltDependencies:
   - unrs-resolver
 
 overrides:
+  # Align the remaining older query parsers with the patched body-parser dependency.
+  "qs@<6.16.1": "6.17.2"
   # Keep the Express 5 request parser and router on patched compatible releases.
   "express@5.2.1>body-parser": "^2.4.0"
   "router@2.2.0>path-to-regexp": "^8.4.0"
