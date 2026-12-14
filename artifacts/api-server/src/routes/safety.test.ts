@@ -425,6 +425,7 @@ const mock = vi.hoisted(() => {
         .filter((row) => matches(row, this.predicate))
         .map((row) => {
           Object.assign(row, this.updates, { updatedAt: cloneDate(now) });
+          if (row.completedAt?.text === "transaction_timestamp()") row.completedAt = cloneDate(now);
           return row;
         });
       return this.updatedRows;

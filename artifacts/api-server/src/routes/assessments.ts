@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { sql } from "drizzle-orm";
 import { db, companiesTable, createQuestionSnapshot, loadAssessmentQuestions, questionTree, type QuestionDatabase } from "@workspace/db";
 import { usersTable, assessmentCyclesTable, assessmentAssigneesTable, scoresTable, criteriaTable, categoriesTable, domainsTable, criterionNotesTable } from "@workspace/db";
 import { eq, and, inArray } from "drizzle-orm";
@@ -237,7 +238,7 @@ router.patch("/assessments/:id", requireAuth, questionRoute(async (req: any, res
       if (missingSections.length) return { missingSections };
       // The cycle is locked above. Metadata edits and idempotent retries must
       // never change the point at which this result became final.
-      updates.completedAt = new Date();
+      updates.completedAt = sql`transaction_timestamp()`;
     }
   }
   const [cycle] = await tx.update(assessmentCyclesTable).set(updates).where(eq(assessmentCyclesTable.id, params.data.id)).returning();

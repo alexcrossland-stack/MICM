@@ -345,6 +345,7 @@ describe.skipIf(!url)(
       const events = await pool.query(`SELECT * FROM audit_logs WHERE target_id=$1
         AND event_type='assessment.status_changed' AND metadata->>'nextStatus'='completed'`, [String(cycle.id)]);
       expect(events.rowCount).toBe(1);
+      expect(events.rows[0].created_at.toISOString()).toBe(date);
     });
   },
 );
