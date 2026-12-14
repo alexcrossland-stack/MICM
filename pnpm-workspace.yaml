@@ -75,6 +75,9 @@ onlyBuiltDependencies:
   - unrs-resolver
 
 overrides:
+  # Keep the Express 5 request parser and router on patched compatible releases.
+  "express@5.2.1>body-parser": "^2.4.0"
+  "router@2.2.0>path-to-regexp": "^8.4.0"
   # Clerk pins js-cookie 3.0.5; keep the fix scoped to the affected parents.
   "@clerk/shared@3.47.5>js-cookie": "3.0.7"
   "@clerk/shared@4.10.1>js-cookie": "3.0.7"

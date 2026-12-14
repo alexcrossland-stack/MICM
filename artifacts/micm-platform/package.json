@@ -77,6 +77,6 @@
   "dependencies": {
     "@clerk/react": "^6.6.1",
     "@clerk/themes": "^2.4.57",
-    "axios": "^1.16.0"
+    "axios": "^1.22.0"
   }
 }
