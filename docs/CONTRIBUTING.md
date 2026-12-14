@@ -6,32 +6,32 @@ This document describes the quality checks that every contributor (human or AI a
 
 ## Before You Push
 
-Run all of these in order and confirm each exits cleanly:
+Start with a clean checkout of your proposed commit, Node 24 and the pnpm
+version pinned in `package.json`. First provision a **disposable** local
+PostgreSQL 16 database named `micm_questions_test` as described in
+[Assessment Question Management](ASSESSMENT_QUESTIONS.md#contributor-validation).
+The integration tests reset its public schema. Never point them at shared data.
+Export `MICM_QUESTION_TEST_DATABASE_URL` with that instance's loopback URL
+and confirm the host, port and database before running tests.
 
 ```bash
-# 1. Full typecheck across all packages
+git diff --check origin/main...HEAD
+pnpm install --frozen-lockfile
 pnpm run typecheck
-
-# 2. Run the automated test suite
-pnpm test
-
-# 3. Confirm generated API files are in sync with the OpenAPI spec
-#    (Only needed if you changed openapi.yaml or ran codegen)
 pnpm --filter @workspace/api-spec run codegen
-pnpm run typecheck   # re-run after codegen to catch any mismatches
-
-# 4. Verify lib/api-zod/src/index.ts contains exactly one line:
-#      export * from "./generated/api";
-cat lib/api-zod/src/index.ts
+pnpm --filter @workspace/db run generate
+printf '%s\n' 'export * from "./generated/api";' | diff -u - lib/api-zod/src/index.ts
+git status --porcelain=v1 --untracked-files=all  # must be empty, including new migrations
+MICM_QUESTION_TEST_DATABASE_URL="${MICM_QUESTION_TEST_DATABASE_URL:?Set the disposable database URL}" pnpm test
+pnpm run typecheck
+pnpm --filter @workspace/api-server run build
+PORT=3001 BASE_PATH=/ pnpm --filter @workspace/micm-platform run build
 ```
 
-The initial automated suite uses **Vitest** and **Supertest**. It covers safety-critical API behavior with mocked Clerk auth and an in-memory DB test double, so it does not require real Clerk keys, a PostgreSQL database, secrets, or production data.
-
-Assessment-question migrations and locking also have real PostgreSQL integration
-tests. CI runs them in a disposable service. Local setup and the mandatory
-write-maintenance cutover are documented in
-[Assessment Question Management](ASSESSMENT_QUESTIONS.md). Never run those tests
-against a shared database; they reset their explicitly named local test schema.
+Stop on failures or unexpected changes. Review and commit intended generated
+outputs, then repeat from a clean checkout. Vitest and Supertest use mocked
+Clerk auth; no production secrets or demo flags are needed. Without the test
+URL, the PostgreSQL migration and locking tests are skipped, not validated.
 
 Frontend smoke coverage is also included in Vitest. It renders key pages with mocked auth/API data to check route-level UI, role visibility, exports, Programme access, assessment review, and evidence notes without a browser, Clerk tenant, database, or production data. Run only those smoke tests with:
 
@@ -40,6 +40,33 @@ pnpm run test:frontend-smoke
 ```
 
 Audit log events are recorded server-side for admin and security-relevant mutations. Keep metadata minimal and safe: include IDs, event context, status/role transitions, and boolean flags, but never include credential material, auth headers, browser auth identifiers, invite links, or unnecessary personal data.
+
+## CI and protected main
+
+[CI](../.github/workflows/ci.yml) checks PR whitespace from the merge base of
+the event's base and head SHAs to the PR head. It tests and builds GitHub's
+proposed merge commit. On pushes to `main`, it compares the exact before and
+after commits and builds the latter. Missing comparison commits fail the job.
+The successful run summary records the validated SHA. A PR result is not proof
+that a later release SHA passed. Deployment currently runs independently on
+push: treat merging as a release and verify the deployed SHA separately.
+
+Repository maintainers must verify these rules in GitHub; workflow YAML
+alone does not enforce them:
+
+1. Run `actionlint .github/workflows/ci.yml` and confirm the `Validate` job
+   appears on a PR before making it required. Introduce any future dependent
+   workflows first and confirm they run before requiring them.
+2. Protect `main`: require PRs, the GitHub Actions `Validate` check, an
+   up-to-date branch and independent approval. Dismiss stale approvals.
+   Require owner review of workflows, deployment, authentication, tenant
+   access and migrations. Verify the rules cover bypass permissions.
+3. On a disposable PR, separately introduce committed trailing whitespace
+   and a broken build. Verify each fails the expected step and blocks merging
+   even when the PR is otherwise eligible. Remove the failures, rebase and
+   confirm a fresh run and review are required. Close without merging.
+4. Attach the validated SHA, checks, reviewer, rollback steps and remaining
+   risks to the draft PR. After any rebase, repeat validation on the new revision.
 
 ---
 
