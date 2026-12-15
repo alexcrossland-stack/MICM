@@ -22,10 +22,10 @@ export async function signIn(browser: Browser, account: string) {
     // Staging must proxy Clerk. Never follow a redirect to another deployment.
     await context.route("**/*", async (route) => {
       const request = route.request();
-      if (!mayForward(request.url(), request.method())) return route.abort();
+      if (!mayForward(request.url(), request.method(), origin)) return route.abort();
       const response = await route.fetch({ maxRedirects: 0 });
       const location = response.headers().location;
-      if (location && !mayForward(new URL(location, request.url()).href, request.method())) return route.abort();
+      if (location && !mayForward(new URL(location, request.url()).href, request.method(), origin)) return route.abort();
       await route.fulfill({ response });
     });
     const page = await context.newPage();
