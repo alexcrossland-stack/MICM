@@ -1,7 +1,7 @@
 // Local-only operator entry point. Do not accept database destinations from the shell.
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
@@ -27,10 +27,11 @@ function privatePath(path, directory = false) {
   }
 }
 
-if (command === "init") mkdirSync(dir, { mode: 0o700 });
+if (command === "init") mkdirSync(dir, { mode: 0o700, recursive: true });
 privatePath(dir, true);
 const ctl = (...args) => run(join(pg, "pg_ctl"), ["-D", data, ...args]);
 if (command === "init") {
+  if (readdirSync(dir).length) throw new Error("Local staging already exists. Use start or check.");
   run(join(pg, "initdb"), ["-D", data, "-U", "micm_local", "--auth-local=trust", "--auth-host=reject",
     "--encoding=UTF8", "--locale=C", "-c", "listen_addresses=", "-c", "unix_socket_directories=" + dir]);
   writeFileSync(join(dir, "namespace"), "q1-disposable-" + randomBytes(4).toString("hex"), { flag: "wx" });
