@@ -29,5 +29,6 @@ server.use((req, res, next) => {
 server.use(api);
 server.use("/api", (_req, res) => { res.sendStatus(404); });
 server.use(express.static(assets));
-server.get("/{*path}", (_req, res) => res.sendFile(join(assets, "index.html")));
+// Resolve relative to the public directory, even when the checkout is inside ~/.codex.
+server.get("/{*path}", (_req, res) => res.sendFile("index.html", { root: assets }));
 server.listen(port, "127.0.0.1", () => process.stdout.write("MICM staging: http://127.0.0.1:43170\n"));
