@@ -20,12 +20,78 @@ requests, responses and files, **not** Clerk, database persistence, authorizatio
 or report selection. Never serve or deploy the test bundle. No database, keys,
 demo flags or storage state are needed. Vitest runs the guards, not the browser specs.
 
+## Mac staging without a hosted server
+
+Use the combined, reviewed checkout with Node 24, pinned pnpm, Homebrew
+PostgreSQL 16 and a frozen install. Keep the local test cluster separate.
+Use a clean shell without production variables or dotenv files. Do not run
+in CI. From the repository root:
+
+```sh
+node scripts/mac-staging.mjs init
+node scripts/mac-staging.mjs check
+```
+
+Initialise once. This starts a dedicated PostgreSQL cluster without TCP,
+migrates a new database, creates the two synthetic tenants, catalogue and
+target for steps 1-2 below, and prints the disposable namespace. No users,
+Clerk accounts or invitations are created. It refuses an existing setup.
+Do not run other seeds. Use `start` instead of `init` after `stop`.
+
+In a private editor, fill the two blank entries in
+`~/.micm-staging/clerk.env` (owner-only, 0600) from the **separate staging
+Clerk development application**. Never use live keys, post credentials,
+or put them in the repository, CI, command arguments or screenshots.
+Only the publishable key is provided to Vite. Use dedicated test inboxes.
+For an invite-only instance, invite testers in staging Clerk first. After
+verified sign-up, confirm the approved synthetic global test identity in
+the staging dashboard. Only for this empty disposable database, map it
+in a private terminal (no shell arguments or psql history for identifiers):
+
+```sh
+"$(brew --prefix postgresql@16)/bin/psql" -X -n -h "$HOME/.micm-staging" -U micm_local -d micm_pilot_local
+```
+
+```sql
+\prompt 'Verified test Clerk ID: ' uid
+\prompt 'Verified test inbox: ' inbox
+INSERT INTO users (clerk_user_id, email, first_name, last_name, role, company_id)
+SELECT :'uid', lower(:'inbox'), left(name, length(name)-2), 'global', 'super_admin', NULL
+FROM companies
+WHERE name ~ '^q1-disposable-[a-f0-9]{8}-a$'
+  AND current_database() = 'micm_pilot_local' AND current_user = 'micm_local'
+  AND inet_server_addr() IS NULL AND current_setting('listen_addresses') = ''
+  AND NOT EXISTS (SELECT FROM users);
+\q
+```
+
+Require exactly one inserted row; stop on mismatch. Do not use the production
+SQL template. Use the app for tenant invitations. Match the roles and names
+below, including the inactive user. Never map a production identity.
+
+```sh
+node scripts/mac-staging.mjs serve
+# In another terminal, only after completing the fixture steps below:
+node scripts/mac-staging.mjs test
+# After quitting the server with Ctrl-C:
+node scripts/mac-staging.mjs stop
+```
+
+The local entry point serves the frontend and API at
+`http://127.0.0.1:43170` only, with demo auth off. It uses the real Clerk
+proxy, not the offline alias. Sign in manually in the test browsers.
+The runner requires explicit Mac mode and cannot forward requests to the
+hosted site or a different port. This does not establish public HTTPS, VPS
+rollback, PM2 recovery, or a production release identity. Do not promote
+the local build, upload the fixture or enable deployment based on it.
+
 ## Signed-in staging
 
 First confirm the operator has approved a disposable, root-mounted staging deployment,
 its SHA, separate database, test Clerk tenant, isolated mail and same-origin
-`/api/__clerk/` proxy. The sole allowed origin below is a constraint, not evidence
-that a staging deployment exists there. Stop if it is not the verified environment.
+`/api/__clerk/` proxy. The hosted origin below is a constraint, not evidence
+that a deployment exists there. Use the Mac wrapper above for local staging.
+Stop if it is not the verified environment.
 No redirects to external identity providers, production sessions or demo sign-in.
 Only GET/HEAD requests are forwarded outside the Clerk proxy. Export GETs can add
 audit records. No fixture mutation or cleanup call is made by the suite.
