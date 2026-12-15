@@ -1,0 +1,40 @@
+name: Pilot browsers
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pilot-browsers-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  offline:
+    name: Offline Chromium and WebKit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install locked workspace
+        run: |
+          corepack enable
+          corepack prepare "$(node -p "require('./package.json').packageManager")" --activate
+          pnpm install --frozen-lockfile
+      - name: Check browser suite types and staging guards
+        run: |
+          pnpm run test:pilot:types
+          pnpm test tests/e2e/staging.test.ts
+          pnpm run test:pilot --list
+      - name: Install locked browser versions
+        run: pnpm exec playwright install --with-deps chromium webkit
+      - name: Run offline UI and export tests (no Clerk sessions)
+        run: pnpm run test:pilot:local
