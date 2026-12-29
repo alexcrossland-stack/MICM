@@ -4,7 +4,7 @@ import {
   ChartNoAxesColumn,
   FolderOpen,
   Plus,
-  CheckCircle2,
+  Search,
   ArrowRight,
 } from "lucide-react";
 import { Triage } from "./Triage";
@@ -31,6 +31,7 @@ type Props = {
   initial: Entry[];
   companies?: Company[];
   persist: (entry: Entry) => Promise<RecordData>;
+  refresh?: () => Promise<Entry[]>;
   clearTrial?: () => void;
 };
 export function Workspace({
@@ -38,9 +39,11 @@ export function Workspace({
   initial,
   companies,
   persist,
+  refresh,
   clearTrial,
 }: Props) {
   const [entries, setEntries] = useState(initial);
+  const [filter, setFilter] = useState("");
   const [view, setView] = useState<View>(
     initial.length ? "register" : "triage",
   );
@@ -80,6 +83,11 @@ export function Workspace({
       document.removeEventListener("click", checkLink, true);
     };
   }, [dirty]);
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => say(""), 4000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
   function patch(v: Partial<RecordData>) {
     mark(true);
     set({ ...d, ...v });
@@ -87,22 +95,36 @@ export function Workspace({
     warn("");
   }
   function move(v: View) {
+    setFilter("");
     setView(v);
     warn("");
     say("");
     top.current?.scrollIntoView({ block: "start" });
   }
-  function leave(v: View, entry?: Entry) {
+  async function leave(v: View, entry?: Entry) {
     if (dirty && !confirm("Leave without saving the latest changes?")) return;
     mark(false);
     set(entry?.data ?? fresh());
     rename(entry?.name ?? "");
     move(v);
+    if (refresh && (v === "register" || v === "trends")) {
+      pending(true);
+      try {
+        setEntries(await refresh());
+      } catch {
+        fail(
+          "Could not refresh cases. Showing the last loaded list. Select Cases or Trends to retry.",
+        );
+      } finally {
+        pending(false);
+      }
+    }
   }
   function fail(s: string) {
     warn(s);
     say("");
     top.current?.scrollIntoView({ block: "start" });
+    return false;
   }
   async function save(data: RecordData, after?: View, success = "Saved") {
     if (!name) return fail("Enter the organisation first.");
@@ -120,8 +142,11 @@ export function Workspace({
       mark(false);
       move(after ?? view);
       say(success);
+      return true;
     } catch (e) {
-      fail(e instanceof Error ? e.message : "Unable to save. Please retry.");
+      return fail(
+        e instanceof Error ? e.message : "Unable to save. Please retry.",
+      );
     } finally {
       pending(false);
     }
@@ -135,7 +160,10 @@ export function Workspace({
       reviewDate: "",
     };
     const reason = validate(data);
-    if (reason) return fail(reason);
+    if (reason) {
+      fail(reason);
+      return;
+    }
     if (
       confirm(
         "Record these scores permanently? You can add a new review later.",
@@ -163,21 +191,35 @@ export function Workspace({
     patch({ draft });
     move("score");
   }
+  const matches =
+    view !== "register"
+      ? []
+      : entries.filter(
+          ({ name, data }) =>
+            !filter.trim() ||
+            [
+              name,
+              data.site,
+              data.lead,
+              stateLabel(data),
+              ...data.selected.map(
+                (id) => id + " " + catalogue.find((c) => c.id === id)?.title,
+              ),
+            ]
+              .join(" ")
+              .toLowerCase()
+              .includes(filter.toLowerCase().trim()),
+        );
   return (
     <CatalogueContext.Provider value={catalogue}>
-      <div ref={top} className="dx-root">
+      <div
+        ref={top}
+        className={companies ? "dx-root dx-integrated" : "dx-root"}
+      >
         <fieldset disabled={busy}>
           <header className="dx-nav">
-            <div className="dx-flex">
-              <div className="dx-logo">
-                <ChartNoAxesColumn size={24} strokeWidth={3} />
-              </div>
-              <div>
-                <b>MICM</b>
-                <span>Challenge diagnostic</span>
-              </div>
-            </div>
-            <nav>
+            <b>{!companies && "MICM · "}Challenge diagnostic</b>
+            <nav aria-label="Challenge diagnostic">
               <button
                 aria-current={view === "triage" && !d.revision}
                 onClick={() => leave("triage")}
@@ -204,9 +246,8 @@ export function Workspace({
           <div className="dx-body">
             {companies && (
               <div className="dx-notice">
-                <b>Team trial</b> · Saved cases are shared with MICM Super
-                Admins. Use sample information for the trial. Existing
-                assessments are unchanged.
+                <b>Team trial</b> · Use sample data only. MICM Super Admins can
+                see saved cases.
               </div>
             )}
             {!companies && (
@@ -220,29 +261,26 @@ export function Workspace({
                 <b>
                   {name} {d.site ? " · " + d.site : ""}
                 </b>
-                <span>
-                  {d.selected.length} selected ·{" "}
-                  {dirty ? "Unsaved changes" : "Saved"}
+                <span role="status" className={dirty ? "" : "dx-gain"}>
+                  {busy
+                    ? "Saving…"
+                    : message || (dirty ? "Unsaved changes" : "Saved")}
                 </span>
               </div>
             )}
-            {(message || error || busy) && (
-              <div
-                role={error ? "alert" : "status"}
-                className={error ? "dx-error" : "dx-success"}
-              >
-                {busy
-                  ? "Saving…"
-                  : error || (
-                      <>
-                        <CheckCircle2 size={17} />
-                        {message}
-                      </>
-                    )}
+            {error && (
+              <div role="alert" className="dx-error">
+                {error}
+              </div>
+            )}
+            {(!editing || view === "triage") && (message || busy) && (
+              <div role="status" className="dx-success">
+                {busy ? (editing ? "Saving…" : "Refreshing cases…") : message}
               </div>
             )}
             {view === "triage" && (
               <Triage
+                key={d.id}
                 d={d}
                 patch={patch}
                 companies={companies}
@@ -282,7 +320,7 @@ export function Workspace({
               <Results
                 d={d}
                 patch={patch}
-                save={() => void save(d, undefined, "Improvement plan saved")}
+                save={() => save(d, undefined, "Improvement plan saved")}
                 review={review}
               />
             )}
@@ -297,17 +335,25 @@ export function Workspace({
                       action plan.
                     </p>
                   </div>
-                  <button
-                    className="dx-primary"
-                    onClick={() => leave("triage")}
-                  >
-                    <Plus size={16} />
-                    New case
-                  </button>
+                  {!!entries.length && (
+                    <div className="dx-search">
+                      <Search size={17} />
+                      <input
+                        type="search"
+                        aria-label="Search cases"
+                        placeholder="Search company, lead, site or challenge"
+                        value={filter}
+                        onChange={(e) => setFilter(e.target.value)}
+                      />
+                    </div>
+                  )}
                 </div>
                 <div className="dx-stack">
                   {!entries.length && <p>No cases saved yet.</p>}
-                  {entries.map((e) => (
+                  {entries.length > 0 && !matches.length && (
+                    <p>No matching cases. Try a different search.</p>
+                  )}
+                  {matches.map((e) => (
                     <button
                       className="dx-case"
                       key={e.data.id}
@@ -328,7 +374,12 @@ export function Workspace({
                         </strong>
                         <small>
                           {e.data.lead} · {dateLabel(e.data.date)} ·{" "}
-                          {e.data.selected.join(", ") || "No challenges"}
+                          {e.data.selected
+                            .map(
+                              (id) =>
+                                catalogue.find((c) => c.id === id)?.title ?? id,
+                            )
+                            .join(", ") || "Referral only"}
                         </small>
                       </span>
                       <span>
@@ -411,12 +462,12 @@ function Trends({ entries }: { entries: Entry[] }) {
                     <td>
                       {c.id} · {c.title}
                     </td>
-                    <td>
+                    <td data-label="Cases">
                       {n}
                       <progress value={n} max={data.length} />
                     </td>
-                    <td>{scored.length}</td>
-                    <td>
+                    <td data-label="Baselines">{scored.length}</td>
+                    <td data-label="Avg. baseline">
                       {scored.length
                         ? fmt(
                             scored.reduce(
@@ -426,8 +477,8 @@ function Trends({ entries }: { entries: Entry[] }) {
                           )
                         : "—"}
                     </td>
-                    <td>{paired.length}</td>
-                    <td>
+                    <td data-label="Reviewed">{paired.length}</td>
+                    <td data-label="Avg. change">
                       {paired.length
                         ? signed(
                             paired.reduce(
