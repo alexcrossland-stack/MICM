@@ -15,6 +15,9 @@ export function Triage({ d, patch, companies, name, rename, save }: Props) {
   const { catalogue, questions, scope } = useCatalogue();
   const [search, setSearch] = useState(""),
     [theme, setTheme] = useState("");
+  const [expanded, setExpanded] = useState(
+    !!(d.referral || d.site || d.contact || d.notes),
+  );
   const shown = catalogue.filter(
     (c) =>
       (!theme || theme === c.theme) &&
@@ -48,36 +51,36 @@ export function Triage({ d, patch, companies, name, rename, save }: Props) {
   }
   const lead = (
     <section className="dx-panel dx-intake">
-      <h3>First contact</h3>
-      {companies ? (
-        <label>
-          Organisation
-          <select
-            disabled={!!d.revision}
-            value={d.companyId}
-            onChange={(e) => patch({ companyId: Number(e.target.value) })}
-          >
-            <option value={0}>Select an active company</option>
-            {companies.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      ) : (
-        <label>
-          Organisation
-          <input
-            placeholder="Company name"
-            disabled={!!d.revision}
-            maxLength={180}
-            value={name}
-            onChange={(e) => rename(e.target.value)}
-          />
-        </label>
-      )}
-      <div className="dx-pair">
+      <div className="dx-fields">
+        {companies ? (
+          <label>
+            Organisation
+            <select
+              disabled={!!d.revision}
+              value={d.companyId}
+              onChange={(e) => patch({ companyId: Number(e.target.value) })}
+            >
+              <option value={0}>Select an active company</option>
+              {companies.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <label>
+            Organisation
+            <input
+              placeholder="Company name"
+              disabled={!!d.revision}
+              maxLength={180}
+              value={name}
+              onChange={(e) => rename(e.target.value)}
+            />
+          </label>
+        )}
+
         <label>
           MICM lead
           <input
@@ -95,57 +98,73 @@ export function Triage({ d, patch, companies, name, rename, save }: Props) {
             onChange={(e) => patch({ date: e.target.value })}
           />
         </label>
-        <label>
-          Site
+      </div>
+      <div className="dx-between">
+        <button
+          className="dx-plain"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Hide" : "Show"} site, contact &amp; priorities
+        </button>
+        <label className="dx-flex">
           <input
-            placeholder="Optional"
-            maxLength={180}
-            value={d.site}
-            onChange={(e) => patch({ site: e.target.value })}
+            type="checkbox"
+            checked={d.referral}
+            onChange={(e) => {
+              if (
+                e.target.checked &&
+                count &&
+                !confirm(
+                  "Clear selected challenges and any draft scores to record a referral only?",
+                )
+              )
+                return;
+              if (e.target.checked) setExpanded(true);
+              patch({
+                referral: e.target.checked,
+                selected: [],
+                draft: { ...d.draft, answers: [] },
+              });
+            }}
           />
-        </label>
-        <label>
-          Client contact
-          <input
-            placeholder="Optional"
-            maxLength={180}
-            value={d.contact}
-            onChange={(e) => patch({ contact: e.target.value })}
-          />
+          Refer to the MICM lead without scoring
         </label>
       </div>
-      <label>
-        Business priorities
-        <textarea
-          rows={3}
-          value={d.notes}
-          maxLength={2000}
-          placeholder="What is getting in the way? What would a good outcome look like?"
-          onChange={(e) => patch({ notes: e.target.value })}
-        />
-      </label>
-      <label className="dx-flex">
-        <input
-          type="checkbox"
-          checked={d.referral}
-          onChange={(e) => {
-            if (
-              e.target.checked &&
-              count &&
-              !confirm(
-                "Clear selected challenges and any draft scores to record a referral only?",
-              )
-            )
-              return;
-            patch({
-              referral: e.target.checked,
-              selected: [],
-              draft: { ...d.draft, answers: [] },
-            });
-          }}
-        />
-        Refer to the MICM lead without scoring
-      </label>
+      {expanded && (
+        <div className="dx-stack">
+          <div className="dx-pair">
+            <label>
+              Site
+              <input
+                placeholder="Optional"
+                maxLength={180}
+                value={d.site}
+                onChange={(e) => patch({ site: e.target.value })}
+              />
+            </label>
+            <label>
+              Client contact
+              <input
+                placeholder="Optional"
+                maxLength={180}
+                value={d.contact}
+                onChange={(e) => patch({ contact: e.target.value })}
+              />
+            </label>
+          </div>
+          <label>
+            Business priorities
+            <textarea
+              rows={3}
+              value={d.notes}
+              maxLength={2000}
+              placeholder="What is getting in the way? What would a good outcome look like?"
+              onChange={(e) => patch({ notes: e.target.value })}
+            />
+          </label>
+        </div>
+      )}
     </section>
   );
   return (
@@ -155,8 +174,8 @@ export function Triage({ d, patch, companies, name, rename, save }: Props) {
           <div className="dx-kicker">Stage 1 · Triage</div>
           <h1>Pre-diagnostic</h1>
           <p>
-            Choose up to five challenges with the client. Only their questions
-            will appear in the diagnostic.
+            Record the first contact and select up to five challenges to focus
+            the assessment.
           </p>
         </div>
         <span className="dx-time">
@@ -164,9 +183,9 @@ export function Triage({ d, patch, companies, name, rename, save }: Props) {
           15–30 min call
         </span>
       </div>
-      <div className="dx-layout">
+      {lead}
+      <div className={d.referral ? "dx-referral" : "dx-layout"}>
         <div className="dx-side">
-          {lead}
           <section className="dx-panel dx-summary">
             {d.referral ? (
               <>
@@ -180,7 +199,7 @@ export function Triage({ d, patch, companies, name, rename, save }: Props) {
               <>
                 <div className="dx-between">
                   <h3>Selected challenges</h3>
-                  <b>{count} / 5</b>
+                  <b aria-live="polite">{count} / 5</b>
                 </div>
                 <div className="dx-slots">
                   {[0, 1, 2, 3, 4].map((n) => (
@@ -247,8 +266,20 @@ export function Triage({ d, patch, companies, name, rename, save }: Props) {
               </select>
             </div>
             <div className="dx-between dx-count">
-              <b>{shown.length} challenges</b>
-              <span>Choose up to 5</span>
+              <b>
+                {shown.length} {shown.length === 1 ? "challenge" : "challenges"}
+              </b>
+              {(search || theme) && (
+                <button
+                  className="dx-plain"
+                  onClick={() => {
+                    setSearch("");
+                    setTheme("");
+                  }}
+                >
+                  Clear filters
+                </button>
+              )}
             </div>
             <div className="dx-grid">
               {shown.map((c) => {
@@ -263,7 +294,7 @@ export function Triage({ d, patch, companies, name, rename, save }: Props) {
                   >
                     <span className="dx-between">
                       <span className="dx-tag">
-                        {c.id}　·　{c.theme}
+                        {c.id} · {c.theme}
                       </span>
                       <span className="dx-tick">
                         {on && <Check size={15} />}

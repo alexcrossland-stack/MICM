@@ -19,7 +19,7 @@ export function Results({
 }: {
   d: RecordData;
   patch: (v: Partial<RecordData>) => void;
-  save: () => void;
+  save: () => Promise<boolean>;
   review: () => void;
 }) {
   const { scope } = useCatalogue();
@@ -27,6 +27,9 @@ export function Results({
   const base = d.rounds[0],
     latest = d.rounds.at(-1)!;
   const choices = scope(d.selected);
+  async function savePlan() {
+    if (await save()) setEdit(null);
+  }
   function action(i: number, v: Partial<Action>) {
     patch({ actions: d.actions.map((a, j) => (j === i ? { ...a, ...v } : a)) });
   }
@@ -40,8 +43,7 @@ export function Results({
           </div>
           <h1>Progress by challenge</h1>
           <p>
-            Baseline recorded {dateLabel(base.date)} by {base.assessor} ·{" "}
-            {d.site || "Site unspecified"}
+            Baseline recorded {dateLabel(base.date)} by {base.assessor}
             {base !== latest
               ? " · Latest review " + dateLabel(latest.date)
               : ""}
@@ -91,20 +93,23 @@ export function Results({
                       <br />
                       {c.title}
                     </td>
-                    <td>{fmt(average(c, base))}</td>
-                    <td>
+                    <td data-label="Baseline">{fmt(average(c, base))}</td>
+                    <td data-label="Latest">
                       <b>{fmt(current)}</b>
                       <progress value={current} max={4} />
                     </td>
                     <td
+                      data-label="Change"
                       className={
                         delta > 0 ? "dx-gain" : delta < 0 ? "dx-loss" : ""
                       }
                     >
                       {base === latest ? "—" : signed(delta)}
                     </td>
-                    <td>{all ? fmt(target) : "—"}</td>
-                    <td>{all ? fmt(target! - current) : "—"}</td>
+                    <td data-label="Target">{all ? fmt(target) : "—"}</td>
+                    <td data-label="Gap">
+                      {all ? fmt(target! - current) : "—"}
+                    </td>
                   </tr>
                 );
               })}
@@ -119,7 +124,8 @@ export function Results({
         <details>
           <summary>Contact &amp; business priorities</summary>
           <p>
-            {dateLabel(d.date)} · {d.lead} · {d.contact}
+            {dateLabel(d.date)} · {d.lead}
+            {d.contact && " · " + d.contact}
           </p>
           <p>{d.notes}</p>
         </details>
@@ -246,9 +252,10 @@ export function Results({
                   </button>
                   <button
                     disabled={!a.step.trim()}
-                    onClick={() => setEdit(null)}
+                    className="dx-primary"
+                    onClick={savePlan}
                   >
-                    Done
+                    Save action
                   </button>
                 </div>
               </>
@@ -283,13 +290,7 @@ export function Results({
               onChange={(e) => patch({ reviewDate: e.target.value })}
             />
           </label>
-          <button
-            className="dx-primary dx-controls"
-            onClick={() => {
-              setEdit(null);
-              save();
-            }}
-          >
+          <button className="dx-primary dx-controls" onClick={savePlan}>
             Save plan
           </button>
         </div>

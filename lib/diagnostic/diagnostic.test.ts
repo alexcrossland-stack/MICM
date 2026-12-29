@@ -45,6 +45,35 @@ function sample(): RecordData {
   };
 }
 describe("Challenge diagnostic", () => {
+  it.each(catalogue)("records a baseline and review for $id", (challenge) => {
+    const d = sample();
+    d.selected = [challenge.id];
+    d.rounds[0].answers = challenge.questions.map(({ id }) => ({
+      question: id,
+      score: 1,
+      target: 4,
+      excluded: false,
+      evidence: "Initial visit",
+    }));
+    expect(validate(d)).toBe("");
+    const next = structuredClone(d);
+    next.rounds.push({
+      ...d.rounds[0],
+      answers: d.rounds[0].answers.map((a) => ({
+        ...a,
+        score: 4,
+        evidence: "Review",
+      })),
+    });
+    expect(validate(next)).toBe("");
+    expect(historyIntact(d, next)).toBe(true);
+    expect(average(challenge, next.rounds[0])).toBe(1);
+    expect(average(challenge, next.rounds[1])).toBe(4);
+    next.rounds[0].answers[0].score = 2;
+    expect(historyIntact(d, next)).toBe(false);
+    next.rounds[1].answers.pop();
+    expect(validate(next)).toMatch(/every question/);
+  });
   it("maps the complete frozen rubric and only shows selected questions", () => {
     expect(catalogue).toHaveLength(28);
     const qs = questions(catalogue.map((c) => c.id));

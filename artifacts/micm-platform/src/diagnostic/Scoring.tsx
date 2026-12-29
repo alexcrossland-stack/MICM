@@ -58,6 +58,11 @@ export function Scoring({
     });
   }
   const count = list.filter((x) => done(x.id)).length;
+  const excluded =
+    !d.rounds.length &&
+    scope(d.selected).find((ch) =>
+      ch.questions.every((item) => answerFor(r, item.id)?.excluded),
+    );
   function go(i: number) {
     setIndex(i);
     document.querySelector(".dx-heading")?.scrollIntoView({ block: "start" });
@@ -104,7 +109,11 @@ export function Scoring({
               <b>Progress</b>
               {count} / {list.length}
             </div>
-            <progress value={count} max={list.length} />
+            <progress
+              aria-label="Questions answered"
+              value={count}
+              max={list.length}
+            />
             {scope(d.selected).map((ch) => (
               <div key={ch.id}>
                 <b>
@@ -222,13 +231,22 @@ export function Scoring({
               <button className="dx-primary" onClick={() => go(index + 1)}>
                 Next question <ArrowRight size={16} />
               </button>
-            ) : first !== -1 ? (
-              <button disabled={first === index} onClick={() => go(first)}>
-                Go to unanswered
-              </button>
+            ) : first !== -1 && first !== index ? (
+              <button onClick={() => go(first)}>Go to unanswered</button>
             ) : null}
           </div>
-          {first === -1 && (
+          {excluded && (
+            <div className="dx-error" role="alert">
+              Score at least one question for {excluded.id} or remove this
+              challenge in triage.
+              {excluded !== c && (
+                <button onClick={() => go(list.indexOf(excluded.questions[0]))}>
+                  Return to {excluded.id}
+                </button>
+              )}
+            </div>
+          )}
+          {first === -1 && !excluded && (
             <div className="dx-info">
               <p>
                 Recording locks these scores and evidence. Future reviews use
