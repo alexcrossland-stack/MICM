@@ -9,3 +9,4 @@ export * from "./criterionNotes";
 export * from "./actions";
 export * from "./targets";
 export * from "./auditLogs";
+export * from "./challengeDiagnostics";

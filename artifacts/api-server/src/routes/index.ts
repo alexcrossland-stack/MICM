@@ -1,3 +1,4 @@
+import diagnosticRouter from "./challengeDiagnostics";
 import { Router, type IRouter } from "express";
 import healthRouter from "./health";
 import authRouter from "./auth";
@@ -20,6 +21,7 @@ import auditLogsRouter from "./auditLogs";
 const router: IRouter = Router();
 
 router.use(healthRouter);
+router.use(diagnosticRouter);
 router.use(demoRouter);
 router.use(authRouter);
 router.use(companiesRouter);

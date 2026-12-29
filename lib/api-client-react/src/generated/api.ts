@@ -25,6 +25,8 @@ import type {
   AssessmentResults,
   AssignAssessmentBody,
   AuditLog,
+  ChallengeDiagnostic,
+  ChallengeRubric,
   CleanupCompanyBody,
   CleanupCompanyResponse,
   Company,
@@ -85,6 +87,243 @@ type AwaitedInput<T> = PromiseLike<T> | T;
 type Awaited<O> = O extends AwaitedInput<infer T> ? T : never;
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
+
+/**
+ * @summary Fetch the restricted challenge catalogue for MICM facilitators
+ */
+export const getGetChallengeRubricUrl = () => {
+  return `/api/challenge-diagnostics/rubric`;
+};
+
+export const getChallengeRubric = async (
+  options?: RequestInit,
+): Promise<ChallengeRubric> => {
+  return customFetch<ChallengeRubric>(getGetChallengeRubricUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getGetChallengeRubricQueryKey = () => {
+  return [`/api/challenge-diagnostics/rubric`] as const;
+};
+
+export const getGetChallengeRubricQueryOptions = <
+  TData = Awaited<ReturnType<typeof getChallengeRubric>>,
+  TError = ErrorType<void>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getChallengeRubric>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey = queryOptions?.queryKey ?? getGetChallengeRubricQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof getChallengeRubric>>
+  > = ({ signal }) => getChallengeRubric({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof getChallengeRubric>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type GetChallengeRubricQueryResult = NonNullable<
+  Awaited<ReturnType<typeof getChallengeRubric>>
+>;
+export type GetChallengeRubricQueryError = ErrorType<void>;
+
+/**
+ * @summary Fetch the restricted challenge catalogue for MICM facilitators
+ */
+
+export function useGetChallengeRubric<
+  TData = Awaited<ReturnType<typeof getChallengeRubric>>,
+  TError = ErrorType<void>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof getChallengeRubric>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getGetChallengeRubricQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary List MICM-led trials for active companies (Super Admin only)
+ */
+export const getListChallengeDiagnosticsUrl = () => {
+  return `/api/challenge-diagnostics`;
+};
+
+export const listChallengeDiagnostics = async (
+  options?: RequestInit,
+): Promise<ChallengeDiagnostic[]> => {
+  return customFetch<ChallengeDiagnostic[]>(getListChallengeDiagnosticsUrl(), {
+    ...options,
+    method: "GET",
+  });
+};
+
+export const getListChallengeDiagnosticsQueryKey = () => {
+  return [`/api/challenge-diagnostics`] as const;
+};
+
+export const getListChallengeDiagnosticsQueryOptions = <
+  TData = Awaited<ReturnType<typeof listChallengeDiagnostics>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listChallengeDiagnostics>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}) => {
+  const { query: queryOptions, request: requestOptions } = options ?? {};
+
+  const queryKey =
+    queryOptions?.queryKey ?? getListChallengeDiagnosticsQueryKey();
+
+  const queryFn: QueryFunction<
+    Awaited<ReturnType<typeof listChallengeDiagnostics>>
+  > = ({ signal }) => listChallengeDiagnostics({ signal, ...requestOptions });
+
+  return { queryKey, queryFn, ...queryOptions } as UseQueryOptions<
+    Awaited<ReturnType<typeof listChallengeDiagnostics>>,
+    TError,
+    TData
+  > & { queryKey: QueryKey };
+};
+
+export type ListChallengeDiagnosticsQueryResult = NonNullable<
+  Awaited<ReturnType<typeof listChallengeDiagnostics>>
+>;
+export type ListChallengeDiagnosticsQueryError = ErrorType<unknown>;
+
+/**
+ * @summary List MICM-led trials for active companies (Super Admin only)
+ */
+
+export function useListChallengeDiagnostics<
+  TData = Awaited<ReturnType<typeof listChallengeDiagnostics>>,
+  TError = ErrorType<unknown>,
+>(options?: {
+  query?: UseQueryOptions<
+    Awaited<ReturnType<typeof listChallengeDiagnostics>>,
+    TError,
+    TData
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+  const queryOptions = getListChallengeDiagnosticsQueryOptions(options);
+
+  const query = useQuery(queryOptions) as UseQueryResult<TData, TError> & {
+    queryKey: QueryKey;
+  };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+/**
+ * @summary Save draft, append a scored round or update the action plan (Super Admin only)
+ */
+export const getSaveChallengeDiagnosticUrl = () => {
+  return `/api/challenge-diagnostics`;
+};
+
+export const saveChallengeDiagnostic = async (
+  challengeDiagnostic: ChallengeDiagnostic,
+  options?: RequestInit,
+): Promise<ChallengeDiagnostic> => {
+  return customFetch<ChallengeDiagnostic>(getSaveChallengeDiagnosticUrl(), {
+    ...options,
+    method: "PUT",
+    headers: { "Content-Type": "application/json", ...options?.headers },
+    body: JSON.stringify(challengeDiagnostic),
+  });
+};
+
+export const getSaveChallengeDiagnosticMutationOptions = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof saveChallengeDiagnostic>>,
+    TError,
+    { data: BodyType<ChallengeDiagnostic> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof saveChallengeDiagnostic>>,
+  TError,
+  { data: BodyType<ChallengeDiagnostic> },
+  TContext
+> => {
+  const mutationKey = ["saveChallengeDiagnostic"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof saveChallengeDiagnostic>>,
+    { data: BodyType<ChallengeDiagnostic> }
+  > = (props) => {
+    const { data } = props ?? {};
+
+    return saveChallengeDiagnostic(data, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type SaveChallengeDiagnosticMutationResult = NonNullable<
+  Awaited<ReturnType<typeof saveChallengeDiagnostic>>
+>;
+export type SaveChallengeDiagnosticMutationBody = BodyType<ChallengeDiagnostic>;
+export type SaveChallengeDiagnosticMutationError = ErrorType<void>;
+
+/**
+ * @summary Save draft, append a scored round or update the action plan (Super Admin only)
+ */
+export const useSaveChallengeDiagnostic = <
+  TError = ErrorType<void>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof saveChallengeDiagnostic>>,
+    TError,
+    { data: BodyType<ChallengeDiagnostic> },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof saveChallengeDiagnostic>>,
+  TError,
+  { data: BodyType<ChallengeDiagnostic> },
+  TContext
+> => {
+  return useMutation(getSaveChallengeDiagnosticMutationOptions(options));
+};
 
 /**
  * @summary Health check

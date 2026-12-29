@@ -509,6 +509,7 @@ describe("frontend smoke coverage", () => {
     expect(superAdminShell).toContain("Programme");
     expect(superAdminShell).toContain("Audit Logs");
     expect(superAdminShell).toContain("Standard Questions");
+    expect(superAdminShell).toContain("Challenge diagnostic");
 
     setRole("company_admin", 2);
     const companyAdminShell = render(React.createElement(AppShell, null, React.createElement("main", null, "Content")));
@@ -519,6 +520,7 @@ describe("frontend smoke coverage", () => {
     expect(companyAdminShell).not.toContain("Programme");
     expect(companyAdminShell).not.toContain("Audit Logs");
     expect(companyAdminShell).not.toContain("Standard Questions");
+    expect(companyAdminShell).not.toContain("Challenge diagnostic");
 
     setRole("company_user", 3);
     const companyUserShell = render(React.createElement(AppShell, null, React.createElement("main", null, "Content")));
@@ -530,6 +532,7 @@ describe("frontend smoke coverage", () => {
     expect(companyUserShell).not.toContain("Programme");
     expect(companyUserShell).not.toContain("Audit Logs");
     expect(companyUserShell).not.toContain("Standard Questions");
+    expect(companyUserShell).not.toContain("Challenge diagnostic");
   });
 
   it("shows a global standard question editor without an assessment or company picker only to Super Admins", () => {

@@ -8,6 +8,550 @@
 import * as zod from "zod";
 
 /**
+ * @summary Fetch the restricted challenge catalogue for MICM facilitators
+ */
+export const getChallengeRubricResponseCatalogueItemQuestionsItemLevelsMin = 4;
+export const getChallengeRubricResponseCatalogueItemQuestionsItemLevelsMax = 4;
+
+export const getChallengeRubricResponseCatalogueMin = 28;
+export const getChallengeRubricResponseCatalogueMax = 28;
+
+export const GetChallengeRubricResponse = zod.object({
+  edition: zod.string(),
+  catalogue: zod
+    .array(
+      zod.object({
+        id: zod.string(),
+        theme: zod.string(),
+        pillar: zod.string(),
+        title: zod.string(),
+        focus: zod.string(),
+        questions: zod.array(
+          zod.object({
+            id: zod.string(),
+            area: zod.string(),
+            title: zod.string(),
+            focus: zod.string(),
+            levels: zod
+              .array(zod.string())
+              .min(
+                getChallengeRubricResponseCatalogueItemQuestionsItemLevelsMin,
+              )
+              .max(
+                getChallengeRubricResponseCatalogueItemQuestionsItemLevelsMax,
+              ),
+          }),
+        ),
+      }),
+    )
+    .min(getChallengeRubricResponseCatalogueMin)
+    .max(getChallengeRubricResponseCatalogueMax),
+});
+
+/**
+ * @summary List MICM-led trials for active companies (Super Admin only)
+ */
+export const listChallengeDiagnosticsResponseRevisionMin = 0;
+
+export const listChallengeDiagnosticsResponseEditionMax = 32;
+
+export const listChallengeDiagnosticsResponseSiteMax = 180;
+
+export const listChallengeDiagnosticsResponseContactMax = 180;
+
+export const listChallengeDiagnosticsResponseLeadMax = 120;
+
+export const listChallengeDiagnosticsResponseDateMax = 10;
+
+export const listChallengeDiagnosticsResponseNotesMax = 2000;
+
+export const listChallengeDiagnosticsResponseSelectedItemMax = 5;
+
+export const listChallengeDiagnosticsResponseSelectedMax = 5;
+
+export const listChallengeDiagnosticsResponseDraftDateMax = 10;
+
+export const listChallengeDiagnosticsResponseDraftAssessorMax = 120;
+
+export const listChallengeDiagnosticsResponseDraftAnswersItemQuestionMax = 12;
+
+export const listChallengeDiagnosticsResponseDraftAnswersItemScoreMax = 4;
+
+export const listChallengeDiagnosticsResponseDraftAnswersItemTargetMax = 4;
+
+export const listChallengeDiagnosticsResponseDraftAnswersItemEvidenceMax = 1000;
+
+export const listChallengeDiagnosticsResponseDraftAnswersMax = 106;
+
+export const listChallengeDiagnosticsResponseRoundsItemDateMax = 10;
+
+export const listChallengeDiagnosticsResponseRoundsItemAssessorMax = 120;
+
+export const listChallengeDiagnosticsResponseRoundsItemAnswersItemQuestionMax = 12;
+
+export const listChallengeDiagnosticsResponseRoundsItemAnswersItemScoreMax = 4;
+
+export const listChallengeDiagnosticsResponseRoundsItemAnswersItemTargetMax = 4;
+
+export const listChallengeDiagnosticsResponseRoundsItemAnswersItemEvidenceMax = 1000;
+
+export const listChallengeDiagnosticsResponseRoundsItemAnswersMax = 106;
+
+export const listChallengeDiagnosticsResponseRoundsMax = 50;
+
+export const listChallengeDiagnosticsResponseActionsItemChallengeMax = 5;
+
+export const listChallengeDiagnosticsResponseActionsItemStepMax = 1000;
+
+export const listChallengeDiagnosticsResponseActionsItemOwnerMax = 120;
+
+export const listChallengeDiagnosticsResponseActionsItemDueMax = 10;
+
+export const listChallengeDiagnosticsResponseActionsMax = 100;
+
+export const listChallengeDiagnosticsResponseReviewDateMax = 10;
+
+export const ListChallengeDiagnosticsResponseItem = zod.object({
+  id: zod.string().uuid(),
+  revision: zod.number().min(listChallengeDiagnosticsResponseRevisionMin),
+  companyId: zod.number().min(1),
+  edition: zod.string().max(listChallengeDiagnosticsResponseEditionMax),
+  site: zod.string().max(listChallengeDiagnosticsResponseSiteMax),
+  contact: zod.string().max(listChallengeDiagnosticsResponseContactMax),
+  lead: zod.string().min(1).max(listChallengeDiagnosticsResponseLeadMax),
+  date: zod.string().max(listChallengeDiagnosticsResponseDateMax),
+  notes: zod.string().max(listChallengeDiagnosticsResponseNotesMax),
+  referral: zod.boolean(),
+  selected: zod
+    .array(zod.string().max(listChallengeDiagnosticsResponseSelectedItemMax))
+    .max(listChallengeDiagnosticsResponseSelectedMax),
+  draft: zod.object({
+    date: zod.string().max(listChallengeDiagnosticsResponseDraftDateMax),
+    assessor: zod
+      .string()
+      .max(listChallengeDiagnosticsResponseDraftAssessorMax),
+    answers: zod
+      .array(
+        zod.object({
+          question: zod
+            .string()
+            .max(listChallengeDiagnosticsResponseDraftAnswersItemQuestionMax),
+          excluded: zod.boolean(),
+          score: zod
+            .number()
+            .min(1)
+            .max(listChallengeDiagnosticsResponseDraftAnswersItemScoreMax)
+            .optional(),
+          target: zod
+            .number()
+            .min(1)
+            .max(listChallengeDiagnosticsResponseDraftAnswersItemTargetMax)
+            .optional(),
+          evidence: zod
+            .string()
+            .max(listChallengeDiagnosticsResponseDraftAnswersItemEvidenceMax),
+        }),
+      )
+      .max(listChallengeDiagnosticsResponseDraftAnswersMax),
+  }),
+  rounds: zod
+    .array(
+      zod.object({
+        date: zod
+          .string()
+          .max(listChallengeDiagnosticsResponseRoundsItemDateMax),
+        assessor: zod
+          .string()
+          .max(listChallengeDiagnosticsResponseRoundsItemAssessorMax),
+        answers: zod
+          .array(
+            zod.object({
+              question: zod
+                .string()
+                .max(
+                  listChallengeDiagnosticsResponseRoundsItemAnswersItemQuestionMax,
+                ),
+              excluded: zod.boolean(),
+              score: zod
+                .number()
+                .min(1)
+                .max(
+                  listChallengeDiagnosticsResponseRoundsItemAnswersItemScoreMax,
+                )
+                .optional(),
+              target: zod
+                .number()
+                .min(1)
+                .max(
+                  listChallengeDiagnosticsResponseRoundsItemAnswersItemTargetMax,
+                )
+                .optional(),
+              evidence: zod
+                .string()
+                .max(
+                  listChallengeDiagnosticsResponseRoundsItemAnswersItemEvidenceMax,
+                ),
+            }),
+          )
+          .max(listChallengeDiagnosticsResponseRoundsItemAnswersMax),
+      }),
+    )
+    .max(listChallengeDiagnosticsResponseRoundsMax),
+  actions: zod
+    .array(
+      zod.object({
+        challenge: zod
+          .string()
+          .max(listChallengeDiagnosticsResponseActionsItemChallengeMax),
+        route: zod.enum(["MICM training", "Trials project", "Consultancy"]),
+        step: zod
+          .string()
+          .min(1)
+          .max(listChallengeDiagnosticsResponseActionsItemStepMax),
+        owner: zod
+          .string()
+          .max(listChallengeDiagnosticsResponseActionsItemOwnerMax),
+        due: zod
+          .string()
+          .max(listChallengeDiagnosticsResponseActionsItemDueMax),
+        status: zod.enum(["Not started", "In progress", "Complete"]),
+      }),
+    )
+    .max(listChallengeDiagnosticsResponseActionsMax),
+  reviewDate: zod.string().max(listChallengeDiagnosticsResponseReviewDateMax),
+});
+export const ListChallengeDiagnosticsResponse = zod.array(
+  ListChallengeDiagnosticsResponseItem,
+);
+
+/**
+ * @summary Save draft, append a scored round or update the action plan (Super Admin only)
+ */
+export const saveChallengeDiagnosticBodyRevisionMin = 0;
+
+export const saveChallengeDiagnosticBodyEditionMax = 32;
+
+export const saveChallengeDiagnosticBodySiteMax = 180;
+
+export const saveChallengeDiagnosticBodyContactMax = 180;
+
+export const saveChallengeDiagnosticBodyLeadMax = 120;
+
+export const saveChallengeDiagnosticBodyDateMax = 10;
+
+export const saveChallengeDiagnosticBodyNotesMax = 2000;
+
+export const saveChallengeDiagnosticBodySelectedItemMax = 5;
+
+export const saveChallengeDiagnosticBodySelectedMax = 5;
+
+export const saveChallengeDiagnosticBodyDraftDateMax = 10;
+
+export const saveChallengeDiagnosticBodyDraftAssessorMax = 120;
+
+export const saveChallengeDiagnosticBodyDraftAnswersItemQuestionMax = 12;
+
+export const saveChallengeDiagnosticBodyDraftAnswersItemScoreMax = 4;
+
+export const saveChallengeDiagnosticBodyDraftAnswersItemTargetMax = 4;
+
+export const saveChallengeDiagnosticBodyDraftAnswersItemEvidenceMax = 1000;
+
+export const saveChallengeDiagnosticBodyDraftAnswersMax = 106;
+
+export const saveChallengeDiagnosticBodyRoundsItemDateMax = 10;
+
+export const saveChallengeDiagnosticBodyRoundsItemAssessorMax = 120;
+
+export const saveChallengeDiagnosticBodyRoundsItemAnswersItemQuestionMax = 12;
+
+export const saveChallengeDiagnosticBodyRoundsItemAnswersItemScoreMax = 4;
+
+export const saveChallengeDiagnosticBodyRoundsItemAnswersItemTargetMax = 4;
+
+export const saveChallengeDiagnosticBodyRoundsItemAnswersItemEvidenceMax = 1000;
+
+export const saveChallengeDiagnosticBodyRoundsItemAnswersMax = 106;
+
+export const saveChallengeDiagnosticBodyRoundsMax = 50;
+
+export const saveChallengeDiagnosticBodyActionsItemChallengeMax = 5;
+
+export const saveChallengeDiagnosticBodyActionsItemStepMax = 1000;
+
+export const saveChallengeDiagnosticBodyActionsItemOwnerMax = 120;
+
+export const saveChallengeDiagnosticBodyActionsItemDueMax = 10;
+
+export const saveChallengeDiagnosticBodyActionsMax = 100;
+
+export const saveChallengeDiagnosticBodyReviewDateMax = 10;
+
+export const SaveChallengeDiagnosticBody = zod.object({
+  id: zod.string().uuid(),
+  revision: zod.number().min(saveChallengeDiagnosticBodyRevisionMin),
+  companyId: zod.number().min(1),
+  edition: zod.string().max(saveChallengeDiagnosticBodyEditionMax),
+  site: zod.string().max(saveChallengeDiagnosticBodySiteMax),
+  contact: zod.string().max(saveChallengeDiagnosticBodyContactMax),
+  lead: zod.string().min(1).max(saveChallengeDiagnosticBodyLeadMax),
+  date: zod.string().max(saveChallengeDiagnosticBodyDateMax),
+  notes: zod.string().max(saveChallengeDiagnosticBodyNotesMax),
+  referral: zod.boolean(),
+  selected: zod
+    .array(zod.string().max(saveChallengeDiagnosticBodySelectedItemMax))
+    .max(saveChallengeDiagnosticBodySelectedMax),
+  draft: zod.object({
+    date: zod.string().max(saveChallengeDiagnosticBodyDraftDateMax),
+    assessor: zod.string().max(saveChallengeDiagnosticBodyDraftAssessorMax),
+    answers: zod
+      .array(
+        zod.object({
+          question: zod
+            .string()
+            .max(saveChallengeDiagnosticBodyDraftAnswersItemQuestionMax),
+          excluded: zod.boolean(),
+          score: zod
+            .number()
+            .min(1)
+            .max(saveChallengeDiagnosticBodyDraftAnswersItemScoreMax)
+            .optional(),
+          target: zod
+            .number()
+            .min(1)
+            .max(saveChallengeDiagnosticBodyDraftAnswersItemTargetMax)
+            .optional(),
+          evidence: zod
+            .string()
+            .max(saveChallengeDiagnosticBodyDraftAnswersItemEvidenceMax),
+        }),
+      )
+      .max(saveChallengeDiagnosticBodyDraftAnswersMax),
+  }),
+  rounds: zod
+    .array(
+      zod.object({
+        date: zod.string().max(saveChallengeDiagnosticBodyRoundsItemDateMax),
+        assessor: zod
+          .string()
+          .max(saveChallengeDiagnosticBodyRoundsItemAssessorMax),
+        answers: zod
+          .array(
+            zod.object({
+              question: zod
+                .string()
+                .max(
+                  saveChallengeDiagnosticBodyRoundsItemAnswersItemQuestionMax,
+                ),
+              excluded: zod.boolean(),
+              score: zod
+                .number()
+                .min(1)
+                .max(saveChallengeDiagnosticBodyRoundsItemAnswersItemScoreMax)
+                .optional(),
+              target: zod
+                .number()
+                .min(1)
+                .max(saveChallengeDiagnosticBodyRoundsItemAnswersItemTargetMax)
+                .optional(),
+              evidence: zod
+                .string()
+                .max(
+                  saveChallengeDiagnosticBodyRoundsItemAnswersItemEvidenceMax,
+                ),
+            }),
+          )
+          .max(saveChallengeDiagnosticBodyRoundsItemAnswersMax),
+      }),
+    )
+    .max(saveChallengeDiagnosticBodyRoundsMax),
+  actions: zod
+    .array(
+      zod.object({
+        challenge: zod
+          .string()
+          .max(saveChallengeDiagnosticBodyActionsItemChallengeMax),
+        route: zod.enum(["MICM training", "Trials project", "Consultancy"]),
+        step: zod
+          .string()
+          .min(1)
+          .max(saveChallengeDiagnosticBodyActionsItemStepMax),
+        owner: zod.string().max(saveChallengeDiagnosticBodyActionsItemOwnerMax),
+        due: zod.string().max(saveChallengeDiagnosticBodyActionsItemDueMax),
+        status: zod.enum(["Not started", "In progress", "Complete"]),
+      }),
+    )
+    .max(saveChallengeDiagnosticBodyActionsMax),
+  reviewDate: zod.string().max(saveChallengeDiagnosticBodyReviewDateMax),
+});
+
+export const saveChallengeDiagnosticResponseRevisionMin = 0;
+
+export const saveChallengeDiagnosticResponseEditionMax = 32;
+
+export const saveChallengeDiagnosticResponseSiteMax = 180;
+
+export const saveChallengeDiagnosticResponseContactMax = 180;
+
+export const saveChallengeDiagnosticResponseLeadMax = 120;
+
+export const saveChallengeDiagnosticResponseDateMax = 10;
+
+export const saveChallengeDiagnosticResponseNotesMax = 2000;
+
+export const saveChallengeDiagnosticResponseSelectedItemMax = 5;
+
+export const saveChallengeDiagnosticResponseSelectedMax = 5;
+
+export const saveChallengeDiagnosticResponseDraftDateMax = 10;
+
+export const saveChallengeDiagnosticResponseDraftAssessorMax = 120;
+
+export const saveChallengeDiagnosticResponseDraftAnswersItemQuestionMax = 12;
+
+export const saveChallengeDiagnosticResponseDraftAnswersItemScoreMax = 4;
+
+export const saveChallengeDiagnosticResponseDraftAnswersItemTargetMax = 4;
+
+export const saveChallengeDiagnosticResponseDraftAnswersItemEvidenceMax = 1000;
+
+export const saveChallengeDiagnosticResponseDraftAnswersMax = 106;
+
+export const saveChallengeDiagnosticResponseRoundsItemDateMax = 10;
+
+export const saveChallengeDiagnosticResponseRoundsItemAssessorMax = 120;
+
+export const saveChallengeDiagnosticResponseRoundsItemAnswersItemQuestionMax = 12;
+
+export const saveChallengeDiagnosticResponseRoundsItemAnswersItemScoreMax = 4;
+
+export const saveChallengeDiagnosticResponseRoundsItemAnswersItemTargetMax = 4;
+
+export const saveChallengeDiagnosticResponseRoundsItemAnswersItemEvidenceMax = 1000;
+
+export const saveChallengeDiagnosticResponseRoundsItemAnswersMax = 106;
+
+export const saveChallengeDiagnosticResponseRoundsMax = 50;
+
+export const saveChallengeDiagnosticResponseActionsItemChallengeMax = 5;
+
+export const saveChallengeDiagnosticResponseActionsItemStepMax = 1000;
+
+export const saveChallengeDiagnosticResponseActionsItemOwnerMax = 120;
+
+export const saveChallengeDiagnosticResponseActionsItemDueMax = 10;
+
+export const saveChallengeDiagnosticResponseActionsMax = 100;
+
+export const saveChallengeDiagnosticResponseReviewDateMax = 10;
+
+export const SaveChallengeDiagnosticResponse = zod.object({
+  id: zod.string().uuid(),
+  revision: zod.number().min(saveChallengeDiagnosticResponseRevisionMin),
+  companyId: zod.number().min(1),
+  edition: zod.string().max(saveChallengeDiagnosticResponseEditionMax),
+  site: zod.string().max(saveChallengeDiagnosticResponseSiteMax),
+  contact: zod.string().max(saveChallengeDiagnosticResponseContactMax),
+  lead: zod.string().min(1).max(saveChallengeDiagnosticResponseLeadMax),
+  date: zod.string().max(saveChallengeDiagnosticResponseDateMax),
+  notes: zod.string().max(saveChallengeDiagnosticResponseNotesMax),
+  referral: zod.boolean(),
+  selected: zod
+    .array(zod.string().max(saveChallengeDiagnosticResponseSelectedItemMax))
+    .max(saveChallengeDiagnosticResponseSelectedMax),
+  draft: zod.object({
+    date: zod.string().max(saveChallengeDiagnosticResponseDraftDateMax),
+    assessor: zod.string().max(saveChallengeDiagnosticResponseDraftAssessorMax),
+    answers: zod
+      .array(
+        zod.object({
+          question: zod
+            .string()
+            .max(saveChallengeDiagnosticResponseDraftAnswersItemQuestionMax),
+          excluded: zod.boolean(),
+          score: zod
+            .number()
+            .min(1)
+            .max(saveChallengeDiagnosticResponseDraftAnswersItemScoreMax)
+            .optional(),
+          target: zod
+            .number()
+            .min(1)
+            .max(saveChallengeDiagnosticResponseDraftAnswersItemTargetMax)
+            .optional(),
+          evidence: zod
+            .string()
+            .max(saveChallengeDiagnosticResponseDraftAnswersItemEvidenceMax),
+        }),
+      )
+      .max(saveChallengeDiagnosticResponseDraftAnswersMax),
+  }),
+  rounds: zod
+    .array(
+      zod.object({
+        date: zod
+          .string()
+          .max(saveChallengeDiagnosticResponseRoundsItemDateMax),
+        assessor: zod
+          .string()
+          .max(saveChallengeDiagnosticResponseRoundsItemAssessorMax),
+        answers: zod
+          .array(
+            zod.object({
+              question: zod
+                .string()
+                .max(
+                  saveChallengeDiagnosticResponseRoundsItemAnswersItemQuestionMax,
+                ),
+              excluded: zod.boolean(),
+              score: zod
+                .number()
+                .min(1)
+                .max(
+                  saveChallengeDiagnosticResponseRoundsItemAnswersItemScoreMax,
+                )
+                .optional(),
+              target: zod
+                .number()
+                .min(1)
+                .max(
+                  saveChallengeDiagnosticResponseRoundsItemAnswersItemTargetMax,
+                )
+                .optional(),
+              evidence: zod
+                .string()
+                .max(
+                  saveChallengeDiagnosticResponseRoundsItemAnswersItemEvidenceMax,
+                ),
+            }),
+          )
+          .max(saveChallengeDiagnosticResponseRoundsItemAnswersMax),
+      }),
+    )
+    .max(saveChallengeDiagnosticResponseRoundsMax),
+  actions: zod
+    .array(
+      zod.object({
+        challenge: zod
+          .string()
+          .max(saveChallengeDiagnosticResponseActionsItemChallengeMax),
+        route: zod.enum(["MICM training", "Trials project", "Consultancy"]),
+        step: zod
+          .string()
+          .min(1)
+          .max(saveChallengeDiagnosticResponseActionsItemStepMax),
+        owner: zod
+          .string()
+          .max(saveChallengeDiagnosticResponseActionsItemOwnerMax),
+        due: zod.string().max(saveChallengeDiagnosticResponseActionsItemDueMax),
+        status: zod.enum(["Not started", "In progress", "Complete"]),
+      }),
+    )
+    .max(saveChallengeDiagnosticResponseActionsMax),
+  reviewDate: zod.string().max(saveChallengeDiagnosticResponseReviewDateMax),
+});
+
+/**
  * @summary Health check
  */
 export const HealthCheckResponse = zod.object({
