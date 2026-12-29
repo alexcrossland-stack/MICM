@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Switch, Route, Router as WouterRouter, useLocation, Redirect } from "wouter";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ClerkProvider, SignIn, SignUp, useAuth, useUser } from "@clerk/react";
@@ -24,6 +25,8 @@ import ProgrammePage from "@/pages/Programme";
 import AuditLogsPage from "@/pages/AuditLogs";
 import AppShell from "@/components/AppShell";
 import DemoCredentials from "@/components/DemoCredentials";
+
+const ChallengeDiagnostic = lazy(() => import("./pages/ChallengeDiagnostic"));
 
 const BASE = (import.meta.env.BASE_URL ?? "/").replace(/\/$/, "");
 
@@ -103,6 +106,11 @@ function ProtectedRoutes() {
         <Route path="/" component={Dashboard} />
         <Route path="/info" component={CompanyInfoPage} />
         <Route path="/dashboard" component={Dashboard} />
+        <Route path="/challenge-diagnostics">
+          <Suspense fallback={<p>Loading diagnostics…</p>}>
+            <ChallengeDiagnostic />
+          </Suspense>
+        </Route>
         <Route path="/assessments" component={AssessmentsPage} />
         <Route path="/assessments/:id/take" component={TakeAssessmentPage} />
         <Route path="/assessment-questions" component={AssessmentQuestionsPage} />

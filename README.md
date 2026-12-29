@@ -412,3 +412,7 @@ For non-Replit production deployments you will need to:
 3. Build the API: `pnpm --filter @workspace/api-server run build`
 4. Build the frontend: `pnpm --filter @workspace/micm-platform run build`
 5. Serve the API on `PORT=8080` and the frontend statically, routing `/*` → `index.html`
+
+### Challenge diagnostic trial
+
+See the [trial guide](docs/CHALLENGE_DIAGNOSTIC.md) for the separate MICM-led 1–4 workflow, example case, offline build and release checks.

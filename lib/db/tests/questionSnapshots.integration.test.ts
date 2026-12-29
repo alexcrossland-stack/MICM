@@ -84,6 +84,58 @@ describe.skipIf(!url)(
       vi.unstubAllEnvs();
     });
 
+    it("keeps challenge trials separate, authorised and append-only", async () => {
+      const path = "/api/challenge-diagnostics";
+      const draft = { date: "2026-12-18", assessor: "Test lead", answers: [] };
+      const body = {
+        id: "1fba3d9b-4444-4acd-a111-51411ab8137e", companyId: 1, revision: 0,
+        edition: "MICM-2026-1812", lead: "Test lead", site: "", contact: "",
+        notes: "", date: draft.date, referral: false, selected: ["CH-02"],
+        draft, rounds: [], reviewDate: "", actions: [],
+      };
+      auth.userId = "";
+      try {
+        await request(app).get(path + "/rubric").expect(401);
+        await request(app).get(path).expect(401);
+        await request(app).put(path).send(body).expect(401);
+      } finally {
+        auth.userId = "qa-question-super";
+      }
+      auth.userId = "qa-question-user";
+      try {
+        await request(app).get(path + "/rubric").expect(403);
+        await request(app).get(path).expect(403);
+        await request(app).put(path).send(body).expect(403);
+      } finally {
+        auth.userId = "qa-question-super";
+      }
+      if (process.env.MICM_CHALLENGE_RUBRIC_FILE) {
+        const rubric = await request(app).get(path + "/rubric").expect(200);
+        expect(rubric.headers["cache-control"]).toContain("no-store");
+        expect(rubric.body.catalogue).toHaveLength(28);
+        expect(rubric.body.catalogue.flatMap((c: any) => c.questions)).toHaveLength(106);
+      } else {
+        await request(app).get(path + "/rubric").expect(503);
+      }
+      await request(app).put(path).send({...body, selected:["CH-02","CH-02"]}).expect(400);
+      await request(app).put(path).send({...body, selected:["CH-01","CH-02","CH-03","CH-04","CH-05","CH-06"]}).expect(400);
+      const first = (await request(app).put(path).send(body).expect(200)).body;
+      const round = (score:number,question="Q34") => ({...draft,answers:[{question,score,target:4,excluded:false,evidence:"Evidence"}]});
+      for(const bad of [round(0),round(5),round(2.5),round(2,"Q31"),draft]){
+        await request(app).put(path).send({...first,rounds:[bad]}).expect(400);
+      }
+      const recorded = (await request(app).put(path).send({...first,rounds:[round(2)]}).expect(200)).body;
+      await request(app).put(path).send(first).expect(409);
+      await request(app).put(path).send({...recorded,rounds:[]}).expect(409);
+      await request(app).put(path).send({...recorded,rounds:[round(4)]}).expect(409);
+      const review = {...recorded,rounds:[round(2),round(3)]};
+      const race = await Promise.all([request(app).put(path).send(review),request(app).put(path).send(review)]);
+      expect(race.map(r=>r.status).sort()).toEqual([200,409]);
+      const listed = (await request(app).get(path).expect(200)).body;
+      expect(listed[0].rounds).toEqual(review.rounds);
+      expect((await pool.query("SELECT * FROM scores")).rows[0]).toMatchObject(oldScore);
+    });
+
     it("preserves legacy answers/evidence and backfills every assessment idempotently", async () => {
       expect(
         (await pool.query("SELECT count(*)::int n FROM assessment_questions"))

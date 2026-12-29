@@ -15,6 +15,7 @@
     }
   },
   "references": [
+    { "path": "../../lib/diagnostic" },
     {
       "path": "../../lib/api-client-react"
     }

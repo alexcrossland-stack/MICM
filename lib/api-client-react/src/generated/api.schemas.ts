@@ -5,6 +5,130 @@
  * MICM Manufacturing Maturity Assessment Platform API
  * OpenAPI spec version: 0.1.0
  */
+export type DiagnosticChallengeQuestionsItem = {
+  id: string;
+  area: string;
+  title: string;
+  focus: string;
+  /**
+   * @minItems 4
+   * @maxItems 4
+   */
+  levels: string[];
+};
+
+export interface DiagnosticChallenge {
+  id: string;
+  theme: string;
+  pillar: string;
+  title: string;
+  focus: string;
+  questions: DiagnosticChallengeQuestionsItem[];
+}
+
+export interface ChallengeRubric {
+  edition: string;
+  /**
+   * @minItems 28
+   * @maxItems 28
+   */
+  catalogue: DiagnosticChallenge[];
+}
+
+export interface DiagnosticAnswer {
+  /** @maxLength 12 */
+  question: string;
+  excluded: boolean;
+  /**
+   * @minimum 1
+   * @maximum 4
+   */
+  score?: number;
+  /**
+   * @minimum 1
+   * @maximum 4
+   */
+  target?: number;
+  /** @maxLength 1000 */
+  evidence: string;
+}
+
+export interface DiagnosticRound {
+  /** @maxLength 10 */
+  date: string;
+  /** @maxLength 120 */
+  assessor: string;
+  /** @maxItems 106 */
+  answers: DiagnosticAnswer[];
+}
+
+export type DiagnosticActionRoute =
+  (typeof DiagnosticActionRoute)[keyof typeof DiagnosticActionRoute];
+
+export const DiagnosticActionRoute = {
+  MICM_training: "MICM training",
+  Trials_project: "Trials project",
+  Consultancy: "Consultancy",
+} as const;
+
+export type DiagnosticActionStatus =
+  (typeof DiagnosticActionStatus)[keyof typeof DiagnosticActionStatus];
+
+export const DiagnosticActionStatus = {
+  Not_started: "Not started",
+  In_progress: "In progress",
+  Complete: "Complete",
+} as const;
+
+export interface DiagnosticAction {
+  /** @maxLength 5 */
+  challenge: string;
+  route: DiagnosticActionRoute;
+  /**
+   * @minLength 1
+   * @maxLength 1000
+   */
+  step: string;
+  /** @maxLength 120 */
+  owner: string;
+  /** @maxLength 10 */
+  due: string;
+  status: DiagnosticActionStatus;
+}
+
+export interface ChallengeDiagnostic {
+  id: string;
+  /** @minimum 0 */
+  revision: number;
+  /** @minimum 1 */
+  companyId: number;
+  /** @maxLength 32 */
+  edition: string;
+  /** @maxLength 180 */
+  site: string;
+  /** @maxLength 180 */
+  contact: string;
+  /**
+   * @minLength 1
+   * @maxLength 120
+   */
+  lead: string;
+  /** @maxLength 10 */
+  date: string;
+  /** @maxLength 2000 */
+  notes: string;
+  referral: boolean;
+  /** @maxItems 5 */
+  selected: string[];
+  draft: DiagnosticRound;
+  /** @maxItems 50 */
+  rounds: DiagnosticRound[];
+  /** @maxItems 100 */
+  actions: DiagnosticAction[];
+  /** @maxLength 10 */
+  reviewDate: string;
+}
+
 export type HealthStatusStatus =
   (typeof HealthStatusStatus)[keyof typeof HealthStatusStatus];
 

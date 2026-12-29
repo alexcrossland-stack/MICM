@@ -11,6 +11,7 @@ import {
   Building2,
   BarChart3,
   TrendingUp,
+  ListChecks,
   Brain,
   ShieldCheck,
   Info,
@@ -27,6 +28,7 @@ const navItems = [
   { label: "Info", icon: Info, href: "/info", roles: ["super_admin", "company_admin", "company_user"] },
   { label: "Dashboard", icon: LayoutDashboard, href: "/", roles: ["super_admin", "company_admin", "company_user"] },
   { label: "Assessments", icon: ClipboardList, href: "/assessments", roles: ["super_admin", "company_admin", "company_user"] },
+  { label: "Challenge diagnostic", icon: ListChecks, href: "/challenge-diagnostics", roles: ["super_admin"] },
   { label: "Standard Questions", icon: ClipboardList, href: "/assessment-questions", roles: ["super_admin"] },
   { label: "Actions", icon: Zap, href: "/actions", roles: ["super_admin", "company_admin", "company_user"] },
   { label: "Analytics & Gap Analysis", icon: TrendingUp, href: "/analytics", roles: ["super_admin", "company_admin", "company_user"] },
@@ -43,7 +45,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const { role, companyName, isSuperAdmin } = useCurrentUser();
   const { theme, setTheme } = useTheme();
 
-  const visibleNav = navItems.filter(n => role ? n.roles.includes(role) : n.href !== "/assessment-questions");
+  const visibleNav = navItems.filter(n => role ? n.roles.includes(role) : n.href !== "/assessment-questions" && n.href !== "/challenge-diagnostics");
 
   const SidebarContent = () => (
     <div className="flex flex-col h-full">
@@ -86,6 +88,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
             >
               <item.icon className="w-4 h-4 flex-shrink-0" />
               <span>{item.label}</span>
+              {item.href === "/challenge-diagnostics" && <span className="text-[10px] font-semibold uppercase tracking-wide">Trial</span>}
               {isActive && <ChevronRight className="w-3 h-3 ml-auto opacity-60" />}
             </Link>
           );
