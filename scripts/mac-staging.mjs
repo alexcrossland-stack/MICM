@@ -70,7 +70,8 @@ if (command === "stop") {
       throw new Error("Set both staging development keys in ~/.micm-staging/clerk.env (mode 0600).");
     }
     const build = { PORT: "43170", BASE_PATH: "/", NODE_ENV: "production", VITE_ENABLE_DEMO_AUTH: "false",
-      VITE_CLERK_PUBLISHABLE_KEY: pk, VITE_CLERK_PROXY_URL: origin + "/api/__clerk" };
+      // Clerk forces HTTPS for absolute script hosts. Keep assets on the loopback origin.
+      VITE_CLERK_PUBLISHABLE_KEY: pk, VITE_CLERK_PROXY_URL: "/api/__clerk" };
     run("pnpm", ["--filter", "@workspace/micm-platform", "run", "build"], build);
     run(join(root, "scripts/node_modules/.bin/tsx"), ["artifacts/api-server/src/macStaging.ts"], {
       ...build, CLERK_PUBLISHABLE_KEY: pk, CLERK_SECRET_KEY: sk, DATABASE_URL: dbUrl,
