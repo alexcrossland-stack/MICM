@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertFixtures, mayForward, stagingTarget } from "./staging";
+import { assertFixtures, macOrigin, mayForward, stagingTarget } from "./staging";
 
 const approved = {
   MICM_PILOT_ORIGIN: "https://staging.micm-mm.com",
@@ -8,6 +8,21 @@ const approved = {
 };
 
 describe("pilot browser safety", () => {
+  it("isolates the explicitly enabled Mac browser run from every other origin", () => {
+    const local = { ...approved, MICM_PILOT_ORIGIN: macOrigin };
+    expect(() => stagingTarget(local)).toThrow();
+    expect(stagingTarget({ ...local, MICM_MAC_STAGING: "true" }).origin).toBe(macOrigin);
+    expect(() => stagingTarget({ ...local, MICM_MAC_STAGING: "true", NODE_ENV: "production" })).toThrow();
+    expect(mayForward(macOrigin, "GET")).toBe(false);
+    expect(mayForward(macOrigin + "/api/healthz", "GET", macOrigin)).toBe(true);
+    expect(mayForward(macOrigin + "/api/__clerk/v1/client", "POST", macOrigin)).toBe(true);
+    expect(mayForward(macOrigin + "/api/users", "POST", macOrigin)).toBe(false);
+    for (const other of [approved.MICM_PILOT_ORIGIN, "http://127.0.0.1:43171", "https://app.micm-mm.com"]) {
+      expect(mayForward(other, "GET", macOrigin)).toBe(false);
+    }
+    expect(mayForward("https://app.micm-mm.com", "GET", "https://app.micm-mm.com")).toBe(false);
+  });
+
   it("refuses mixed tenants or a shared catalogue before writes", () => {
     const ns = approved.MICM_PILOT_NAMESPACE;
     const tenants = [ns + "-a", ns + "-b"];

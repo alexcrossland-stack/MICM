@@ -1,8 +1,9 @@
 const staging = "https://staging.micm-mm.com";
+export const macOrigin = "http://127.0.0.1:43170";
 
-export function mayForward(url: string, method: string) {
-  const { origin, pathname } = new URL(url);
-  return origin === staging && (
+export function mayForward(url: string, method: string, target = staging) {
+  const { origin, pathname, username, password } = new URL(url);
+  return (target === staging || target === macOrigin) && origin === target && !username && !password && (
     method === "GET" || method === "HEAD" || pathname.startsWith("/api/__clerk/")
   );
 }
@@ -13,7 +14,7 @@ export function stagingTarget(env: Record<string, string | undefined>) {
   if (
     env.NODE_ENV === "production" ||
     env.MICM_PILOT_RUN !== "true" ||
-    origin !== staging ||
+    !(origin === staging || (origin === macOrigin && env.MICM_MAC_STAGING === "true")) ||
     !namespace ||
     !/^q1-disposable-[a-f0-9]{8}$/.test(namespace)
   ) {
