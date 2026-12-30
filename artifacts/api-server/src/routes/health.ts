@@ -4,19 +4,10 @@ import { pool } from "@workspace/db";
 
 const router: IRouter = Router();
 
-const COMMIT_ENV_KEYS = [
-  "GITHUB_SHA",
-  "REPLIT_GIT_COMMIT_SHA",
-  "VERCEL_GIT_COMMIT_SHA",
-  "RENDER_GIT_COMMIT",
-  "SOURCE_VERSION",
-];
+declare const __MICM_BUILD_SHA__: string | null;
 
 function getCommitMetadata() {
-  const commit = COMMIT_ENV_KEYS
-    .map((key) => process.env[key])
-    .find((value) => value && /^[0-9a-f]{7,40}$/i.test(value));
-  return commit ? commit.slice(0, 12) : null;
+  return typeof __MICM_BUILD_SHA__ === "string" ? __MICM_BUILD_SHA__.slice(0, 12) : null;
 }
 
 router.get("/healthz", async (req: any, res) => {
@@ -39,7 +30,7 @@ router.get("/healthz", async (req: any, res) => {
     },
   });
 
-  res.status(databaseStatus === "ok" ? 200 : 503).json(data);
+  res.set("Cache-Control", "no-store").status(databaseStatus === "ok" ? 200 : 503).json(data);
 });
 
 export default router;
