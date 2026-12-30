@@ -75,6 +75,9 @@ onlyBuiltDependencies:
   - unrs-resolver
 
 overrides:
+  # Clerk pins js-cookie 3.0.5; keep the fix scoped to the affected parents.
+  "@clerk/shared@3.47.5>js-cookie": "3.0.7"
+  "@clerk/shared@4.10.1>js-cookie": "3.0.7"
   # replit uses linux-x64 only, we can exclude all other platforms
   "esbuild>@esbuild/darwin-arm64": "-"
   "esbuild>@esbuild/darwin-x64": "-"
