@@ -38,6 +38,7 @@ import type {
   CreateCompanyBody,
   CreateCriterionNoteBody,
   CreateInvitationBody,
+  CreatedInvitation,
   CriterionNote,
   Domain,
   GetActionsSummaryParams,
@@ -49,7 +50,7 @@ import type {
   GetProgressOverTimeParams,
   GetRadarDataParams,
   HealthStatus,
-  Invitation,
+  InvitationSummary,
   ListActionsParams,
   ListAssessmentsParams,
   ListAuditLogsParams,
@@ -1583,8 +1584,8 @@ export const getListInvitationsUrl = (params?: ListInvitationsParams) => {
 export const listInvitations = async (
   params?: ListInvitationsParams,
   options?: RequestInit,
-): Promise<Invitation[]> => {
-  return customFetch<Invitation[]>(getListInvitationsUrl(params), {
+): Promise<InvitationSummary[]> => {
+  return customFetch<InvitationSummary[]>(getListInvitationsUrl(params), {
     ...options,
     method: "GET",
   });
@@ -1656,7 +1657,7 @@ export function useListInvitations<
 }
 
 /**
- * @summary Invite a user or company
+ * @summary Create a seven-day invitation and return its token once
  */
 export const getCreateInvitationUrl = () => {
   return `/api/invitations`;
@@ -1665,8 +1666,8 @@ export const getCreateInvitationUrl = () => {
 export const createInvitation = async (
   createInvitationBody: CreateInvitationBody,
   options?: RequestInit,
-): Promise<Invitation> => {
-  return customFetch<Invitation>(getCreateInvitationUrl(), {
+): Promise<CreatedInvitation> => {
+  return customFetch<CreatedInvitation>(getCreateInvitationUrl(), {
     ...options,
     method: "POST",
     headers: { "Content-Type": "application/json", ...options?.headers },
@@ -1719,7 +1720,7 @@ export type CreateInvitationMutationBody = BodyType<CreateInvitationBody>;
 export type CreateInvitationMutationError = ErrorType<unknown>;
 
 /**
- * @summary Invite a user or company
+ * @summary Create a seven-day invitation and return its token once
  */
 export const useCreateInvitation = <
   TError = ErrorType<unknown>,
@@ -1742,7 +1743,91 @@ export const useCreateInvitation = <
 };
 
 /**
- * @summary Accept an invitation by token
+ * @summary Cancel a pending invitation
+ */
+export const getCancelInvitationUrl = (id: number) => {
+  return `/api/invitations/${id}/cancel`;
+};
+
+export const cancelInvitation = async (
+  id: number,
+  options?: RequestInit,
+): Promise<InvitationSummary> => {
+  return customFetch<InvitationSummary>(getCancelInvitationUrl(id), {
+    ...options,
+    method: "POST",
+  });
+};
+
+export const getCancelInvitationMutationOptions = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof cancelInvitation>>,
+    TError,
+    { id: number },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationOptions<
+  Awaited<ReturnType<typeof cancelInvitation>>,
+  TError,
+  { id: number },
+  TContext
+> => {
+  const mutationKey = ["cancelInvitation"];
+  const { mutation: mutationOptions, request: requestOptions } = options
+    ? options.mutation &&
+      "mutationKey" in options.mutation &&
+      options.mutation.mutationKey
+      ? options
+      : { ...options, mutation: { ...options.mutation, mutationKey } }
+    : { mutation: { mutationKey }, request: undefined };
+
+  const mutationFn: MutationFunction<
+    Awaited<ReturnType<typeof cancelInvitation>>,
+    { id: number }
+  > = (props) => {
+    const { id } = props ?? {};
+
+    return cancelInvitation(id, requestOptions);
+  };
+
+  return { mutationFn, ...mutationOptions };
+};
+
+export type CancelInvitationMutationResult = NonNullable<
+  Awaited<ReturnType<typeof cancelInvitation>>
+>;
+
+export type CancelInvitationMutationError = ErrorType<unknown>;
+
+/**
+ * @summary Cancel a pending invitation
+ */
+export const useCancelInvitation = <
+  TError = ErrorType<unknown>,
+  TContext = unknown,
+>(options?: {
+  mutation?: UseMutationOptions<
+    Awaited<ReturnType<typeof cancelInvitation>>,
+    TError,
+    { id: number },
+    TContext
+  >;
+  request?: SecondParameter<typeof customFetch>;
+}): UseMutationResult<
+  Awaited<ReturnType<typeof cancelInvitation>>,
+  TError,
+  { id: number },
+  TContext
+> => {
+  return useMutation(getCancelInvitationMutationOptions(options));
+};
+
+/**
+ * @summary Join with a single-use token as its verified recipient
  */
 export const getAcceptInvitationUrl = () => {
   return `/api/invitations/accept`;
@@ -1805,7 +1890,7 @@ export type AcceptInvitationMutationBody = BodyType<AcceptInvitationBody>;
 export type AcceptInvitationMutationError = ErrorType<unknown>;
 
 /**
- * @summary Accept an invitation by token
+ * @summary Join with a single-use token as its verified recipient
  */
 export const useAcceptInvitation = <
   TError = ErrorType<unknown>,

@@ -41,7 +41,7 @@ Create pilot companies one at a time and verify tenant boundaries before invitin
    - [ ] Create the pilot company.
    - [ ] Confirm the company appears in Super Admin Dashboard, Reports, Analytics, and Programme views where expected.
 3. Add the first Company Admin:
-   - [ ] Invite or create the Company Admin through production Clerk and MICM user management.
+   - [ ] Create a MICM invitation for the Company Admin using the process below.
    - [ ] Confirm role is `company_admin`.
    - [ ] Confirm `companyId` is the pilot company only.
    - [ ] Confirm the Company Admin cannot see another pilot company.
@@ -55,6 +55,44 @@ Create pilot companies one at a time and verify tenant boundaries before invitin
    - [ ] Assign intended Company Users.
    - [ ] Activate the assessment when users are ready.
    - [ ] Confirm unassigned Company Users cannot open it.
+
+## Invitation rollout and rollback
+
+Keep invitations and membership transfers paused until the pilot owner approves reopening.
+Immediately before rollout, authorised operators must reconcile all pending legacy
+invitations with the approved recipient, role, company and issuer list in a restricted
+record. Inventory by ID and status, never export tokens. Agree who will cancel and
+reissue each outstanding invitation. Stop if any invitation could be silently lost.
+Pending legacy links will no longer work; never hash old links into valid ones.
+
+Deploy the API and UI together, invalidate cached pages and check the running revision.
+Cancel outstanding legacy invitations and recreate only approved ones. Reconcile
+expired or inactive-company entries separately; do not reactivate a company to
+reissue a link. Preserve audit events. New links expire after seven days.
+
+On failure, block invitation endpoints and pause onboarding before rollback.
+Keep unsafe acceptance and token-listing routes disabled even on an older release.
+Reconcile pending invitations and verify both artifacts again before reopening.
+
+## New member invitations
+
+1. In **Users**, choose **Invite User**. Confirm the recipient address, role and
+   active company. Only Super Admins may issue global Super Admin invitations.
+   Existing and inactive memberships cannot be changed by invitation.
+2. Select **Create invitation**. At **Invitation created**, select **Copy link**
+   and deliver it privately to the intended recipient through an approved channel.
+   MICM does not send email. Closing the dialog discards the link. For a lost
+   link use **Cancel** in Pending Invitations, then create a replacement.
+3. The recipient opens the link in one tab and signs in or registers with Clerk.
+   Verify the exact invited address, including any alias. Select **Accept & Join**
+   on returning to onboarding. After ten minutes, cancellation or sign-out,
+   reopen the original unexpired link to restart setup.
+4. Before release, test in isolated staging with synthetic accounts: start signed
+   out, verify that the URL clears before sign-in, and check that no membership
+   exists before explicit acceptance. Confirm the dashboard shows the intended
+   company and role. Check wrong-account refusal, cancellation, expired links,
+   replay and cached old pages. Never attach links, session data or unredacted
+   traces to evidence.
 
 ## Company Admin Quick-Start Guide
 
